@@ -17,7 +17,7 @@ const DAY = 24 * HOUR;
 /**
  * Telegram alerts: booths at live events (self-service within its alert hours, managed within its own times),
  * and the server's own backups, photo processing and storage. Every problem is one open Alert row: it's sent once,
- * reminded at most once a day while it lasts, and followed by a message when it ends. Rows survive a restart,
+ * never repeated while it lasts, and followed by a message when it ends. Rows survive a restart,
  * so restarting the server doesn't send anything twice.
  */
 @Injectable()
@@ -27,6 +27,7 @@ export class AlertsService implements OnModuleInit, OnModuleDestroy {
   private busy = false;
   private readonly bootedAt = Date.now();
   private readonly since = new Map<string, number>(); // when a camera/printer/screen problem was first seen
+  private readonly healthy = new Map<string, number>(); // when an open problem was first seen gone
   private system: { at: number; problems: [string, { kind: AlertKind; text: string }][] } = { at: 0, problems: [] }; // checked every 10 minutes
 
   constructor(private readonly db: PrismaService, private readonly audit: AuditService, private readonly telegram: TelegramService, private readonly storage: StorageService, @Inject(CONFIG) private readonly cfg: Config) {}
@@ -58,6 +59,8 @@ export class AlertsService implements OnModuleInit, OnModuleDestroy {
     });
     const problems = new Map<string, { kind: AlertKind; text: string }>();
     const quiet = new Set<string>(); // outside its hours: whatever is open just closes, without a message
+    const open = await this.db.alert.findMany({ where: { clearedAt: null } });
+    const openKeys = new Set(open.map((a) => a.key));
 
     for (const { event: e, booth: b } of rows) {
       const name = `${b.name} (${e.name})`;
@@ -77,7 +80,8 @@ export class AlertsService implements OnModuleInit, OnModuleDestroy {
       }
       const error = b.kiosk && now - kiosk > limit ? "the guest screen stopped responding" : b.device?.lastError ?? b.kiosk?.lastError;
       const key = `kiosk:${b.id}`;
-      if (!error) { this.since.delete(key); continue; }
+      // one booth, one alert: while its "offline" is still open, the screen catching up isn't news
+      if (!error || openKeys.has(`offline:${b.id}`)) { this.since.delete(key); continue; }
       const first = this.since.get(key) ?? now;
       this.since.set(key, first);
       if (now - first >= this.cfg.ALERT_PROBLEM_SECONDS * 1000) problems.set(key, { kind: "KIOSK", text: `🟠 ${name}: ${error}` });
@@ -110,11 +114,16 @@ export class AlertsService implements OnModuleInit, OnModuleDestroy {
 
     for (const [key, p] of await this.systemProblems(now)) problems.set(key, p);
 
-    const open = await this.db.alert.findMany({ where: { clearedAt: null } });
     for (const a of open) {
-      if (problems.has(a.key)) { problems.delete(a.key); continue; }
+      if (problems.has(a.key)) { problems.delete(a.key); this.healthy.delete(a.key); continue; }
+      // resolved only once it has stayed fine for a while: a booth that keeps dropping out is one alert, not dozens
+      const quietNow = quiet.has(a.key.split(":")[1]);
+      const fineSince = this.healthy.get(a.key) ?? now;
+      this.healthy.set(a.key, fineSince);
+      if (!quietNow && now - fineSince < this.cfg.ALERT_RESOLVE_SECONDS * 1000) continue;
+      this.healthy.delete(a.key);
       await this.db.alert.update({ where: { id: a.id }, data: { clearedAt: new Date() } });
-      if (a.sentAt && !quiet.has(a.key.split(":")[1])) await this.notify(`${a.key}:ok`, a.kind as AlertKind, `✅ Resolved: ${a.text.replace(/^\S+ /, "")}`);
+      if (a.sentAt && !quietNow) await this.notify(`${a.key}:ok`, a.kind as AlertKind, `✅ Resolved: ${a.text.replace(/^\S+ /, "")}`);
     }
     for (const [key, p] of problems) await this.db.alert.create({ data: { key, ...p } });
   }
@@ -144,13 +153,13 @@ export class AlertsService implements OnModuleInit, OnModuleDestroy {
     if (!this.telegram.enabled) return;
     const now = Date.now();
     const due = await this.db.alert.findMany({
-      where: { OR: [{ sentAt: null, createdAt: { gt: new Date(now - HOUR) } }, { clearedAt: null, sentAt: { lt: new Date(now - DAY) } }] }, orderBy: { createdAt: "asc" }, take: 30,
+      where: { sentAt: null, createdAt: { gt: new Date(now - HOUR) } }, orderBy: { createdAt: "asc" }, take: 30,
     });
     if (!due.length) return;
     const chats = await this.db.alertChat.findMany();
     for (const a of due) {
       const to = chats.filter((c) => c.kinds.includes(a.kind));
-      const ok = await Promise.all(to.map((c) => this.sendTo(c, a.sentAt ? `${a.text}\n(still happening, daily reminder)` : a.text)));
+      const ok = await Promise.all(to.map((c) => this.sendTo(c, a.text)));
       if (ok.some(Boolean)) await this.db.alert.update({ where: { id: a.id }, data: { sentAt: new Date() } }); // nobody got it: next sweep tries again
     }
   }

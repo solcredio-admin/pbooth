@@ -42,6 +42,7 @@ const schema = z.object({
   // A self-service booth silent for this long raises an alert; a camera/printer/screen problem must last this long.
   ALERT_OFFLINE_SECONDS: z.coerce.number().int().min(1).default(180),
   ALERT_PROBLEM_SECONDS: z.coerce.number().int().min(0).default(60),
+  ALERT_RESOLVE_SECONDS: z.coerce.number().int().min(0).default(600), // fine this long before "Resolved" is sent
   ALERT_SWEEP_SECONDS: z.coerce.number().int().min(1).default(30),
   // A paid session with no photos after this long is flagged for a refund.
   REFUND_FLAG_MINUTES: z.coerce.number().min(0).default(20),
