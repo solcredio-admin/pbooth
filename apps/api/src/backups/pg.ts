@@ -53,12 +53,17 @@ export async function restoreDatabase(databaseUrl: string, dump: Buffer) {
   pgRestore.stdin.on("error", () => undefined);
   psql.stdin.on("error", () => undefined);
   psql.stdin.write("SET client_min_messages = warning;\nDROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n");
-  pgRestore.stdout.pipe(psql.stdin);
+  // psql commits when its input ends, so it only ends once pg_restore has read the whole dump. A damaged one
+  // would otherwise commit the DROP above and leave an empty database; killed, psql's transaction is rolled back.
+  pgRestore.stdout.pipe(psql.stdin, { end: false });
+  pgRestore.on("close", (c) => { if (c === 0) psql.stdin.end(); else psql.kill("SIGKILL"); });
+  pgRestore.on("error", () => psql.kill("SIGKILL"));
+  psql.on("close", () => pgRestore.kill("SIGKILL")); // it stopped early: nobody reads the rest
   pgRestore.stdin.end(dump);
   const [rCode, pCode] = await Promise.all([
     new Promise<number>((resolve, reject) => {
       pgRestore.on("error", (e) => reject(new Error(`pg_restore isn't available: ${e.message}`)));
-      pgRestore.on("close", (c) => resolve(c ?? 1));
+      pgRestore.on("close", (c, signal) => resolve(signal ? 0 : c ?? 1)); // killed above: psql's error is the one to show
     }),
     new Promise<number>((resolve, reject) => {
       psql.on("error", (e) => reject(new Error(`psql isn't available: ${e.message}`)));

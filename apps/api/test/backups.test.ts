@@ -36,6 +36,14 @@ describe.skipIf(!url || !inject("s3") || !hasPgTools)("database backups (real pg
     await newer.connect();
     await newer.query(`CREATE TABLE "Admin" (id int PRIMARY KEY); CREATE TABLE "Newer" (a int REFERENCES "Admin"(id));`);
     await newer.end();
+    // a damaged backup is refused and changes nothing, however far into it the damage is
+    for (const bad of [Buffer.from("not a dump"), dump.subarray(0, dump.length >> 1), dump.subarray(0, dump.length - 100)]) {
+      await expect(restoreDatabase(target.toString(), bad)).rejects.toThrow("pg_restore failed");
+      const still = new pg.Client({ connectionString: target.toString() });
+      await still.connect();
+      expect((await still.query(`SELECT to_regclass('"Newer"') AS t, to_regclass('"Event"') AS e`)).rows[0]).toEqual({ t: '"Newer"', e: null });
+      await still.end();
+    }
     await restoreDatabase(target.toString(), dump);
     const check = new pg.Client({ connectionString: target.toString() });
     await check.connect();
