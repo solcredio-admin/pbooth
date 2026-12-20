@@ -9,7 +9,7 @@ needs another. Points (S = 1, S-M = 2, M = 3, L = 6) show how much code each pha
 | Phase | For | Points |
 |---|---|---|
 | 11 | Managed events | done |
-| 12 | Both | built: 12.1-12.3 live, 12.4-12.6 not deployed yet |
+| 12 | Both | done, live since 2026-12-20 |
 | 13 | Self-service | 21, + 6 for bookings (moved here) |
 
 Phase 13 is the biggest: split it in two when it starts if it's too long to ship at once.
@@ -169,13 +169,13 @@ cashiers still make vouchers and hand out replacement vouchers? Proposed: yes, f
 with owner and super admin. (3) May a super admin refund money? Proposed: yes. (4) Does an event admin see event
 galleries and photos? Proposed: yes, as today; sales admin: no.
 
-### 12.4 Remote booth control (M) - built 2026-12-20, not deployed yet
+### 12.4 Remote booth control (M) - done, live since 2026-12-20
 
 Built: the table below, on the booth and station pages. Two differences from the plan: pausing is a setting, not an
 order, so it survives an outage and lasts until someone resumes; and reloading doesn't wait for unsent photos, since
 they're kept on the kiosk and go on uploading after it. The agent (0.6.0) runs under a small supervisor that restarts
 it and goes back a version when an update can't check in.
-**To do once, after deploying:** reload each open kiosk by hand, and run the installer on each agent computer.
+**Still to do once:** reload each open kiosk by hand, and run the installer on each agent computer.
 Tested with a real agent on a Mac (restart, update, a broken update rolled back); not yet on Linux or Windows.
 
 | Command | Runs on | Notes |
@@ -190,7 +190,7 @@ Tested with a real agent on a Mac (restart, update, a broken update rolled back)
 Commands expire after 2 minutes (a booth back from an outage doesn't obey old orders), are audited, and are for
 the owner and booth admins. A picture of the idle screen could come later through the agent.
 
-### 12.5 Boomerang GIF (M) - built 2026-12-20, not deployed yet
+### 12.5 Boomerang GIF (M) - done, live since 2026-12-20
 
 Built as planned, at 480 px so phones open it quickly. Needs a countdown of 2 seconds or more; the liveliest shot is
 used. Tested with a browser's fake camera; not yet with a real webcam or a DSLR's live view.
@@ -202,7 +202,7 @@ Short loop (forward and back) next to the photo in the guest's gallery; never pr
 - About 2-4 MB each: it counts toward storage and follows the same deletion date. Off by default, per event.
 - Free self-service sessions have no gallery, so no GIF.
 
-### 12.6 Bad-day readiness (M) - built 2026-12-20, not deployed yet
+### 12.6 Bad-day readiness (M) - done, live since 2026-12-20
 
 Built: a restore test every 30 days into a scratch database on the same server (not `pbooth-dev`, which would put real
 guests' data on a stack with a test password), with the result on Telegram and in Settings → Backups; restoring an
@@ -216,7 +216,7 @@ older backup over a newer version; vouchers made for one booth, which it takes w
 - **Second way in:** a written plan and tested steps for moving pbooth to another server.
 - **Key rotation:** PayMongo, R2 and Telegram keys changed without downtime, and a list of what each one can do.
 
-**Next:** deploy 12.4-12.6, then phase 13.
+**Next:** phase 13.
 
 **Order:** as listed. The audit log comes before the roles, so the role changes are recorded; the GIF needs
 nothing else, so it can move; bad-day readiness closes the phase, once everything it must restore exists.
