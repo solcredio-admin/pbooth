@@ -26,6 +26,7 @@ function run(cmd: string, args: string[], databaseUrl: string, input?: Buffer): 
       if (code === 0) resolve(Buffer.concat(out));
       else reject(new Error(`${cmd} failed (${code}): ${Buffer.concat(err).toString().trim().slice(0, 500)}`));
     });
+    p.stdin.on("error", () => undefined); // it stopped reading: the exit code says why
     p.stdin.end(input);
   });
 }
@@ -38,6 +39,52 @@ function run(cmd: string, args: string[], databaseUrl: string, input?: Buffer): 
 export const dumpDatabase = (databaseUrl: string) =>
   run("pg_dump", ["--format=custom", "--no-owner", "--no-privileges"], databaseUrl);
 
-/** Replaces the database's contents with a dump, in one transaction (all or nothing). */
-export const restoreDatabase = (databaseUrl: string, dump: Buffer) =>
-  run("pg_restore", ["--clean", "--if-exists", "--no-owner", "--no-privileges", "--single-transaction", "--exit-on-error", "--dbname", new URL(databaseUrl).pathname.slice(1)], databaseUrl, dump);
+/**
+ * Replaces the database's contents with a dump, in one transaction (all or nothing). Everything is dropped
+ * first, not just what the dump knows about: an older backup must also go over a newer version's tables.
+ */
+export async function restoreDatabase(databaseUrl: string, dump: Buffer) {
+  const env = pgEnv(databaseUrl);
+  const pgRestore = spawn("pg_restore", ["--no-owner", "--no-privileges", "--file=-"], { env, stdio: ["pipe", "pipe", "pipe"] });
+  const psql = spawn("psql", ["-X", "-q", "-o", "/dev/null", "-v", "ON_ERROR_STOP=1", "--single-transaction"], { env, stdio: ["pipe", "ignore", "pipe"] });
+  const rErr: Buffer[] = [], pErr: Buffer[] = [];
+  pgRestore.stderr.on("data", (b: Buffer) => rErr.push(b));
+  psql.stderr.on("data", (b: Buffer) => pErr.push(b));
+  pgRestore.stdin.on("error", () => undefined);
+  psql.stdin.on("error", () => undefined);
+  psql.stdin.write("SET client_min_messages = warning;\nDROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n");
+  pgRestore.stdout.pipe(psql.stdin);
+  pgRestore.stdin.end(dump);
+  const [rCode, pCode] = await Promise.all([
+    new Promise<number>((resolve, reject) => {
+      pgRestore.on("error", (e) => reject(new Error(`pg_restore isn't available: ${e.message}`)));
+      pgRestore.on("close", (c) => resolve(c ?? 1));
+    }),
+    new Promise<number>((resolve, reject) => {
+      psql.on("error", (e) => reject(new Error(`psql isn't available: ${e.message}`)));
+      psql.on("close", (c) => resolve(c ?? 1));
+    }),
+  ]);
+  if (rCode !== 0) throw new Error(`pg_restore failed (${rCode}): ${Buffer.concat(rErr).toString().trim().slice(0, 500)}`);
+  if (pCode !== 0) throw new Error(`psql failed (${pCode}): ${Buffer.concat(pErr).toString().trim().slice(0, 500)}`);
+}
+
+const DRILL_DB = "pbooth_drill";
+
+/** Restores a backup into a scratch database beside the real one, looks inside, and removes it again. */
+export async function testRestore(databaseUrl: string, dump: Buffer) {
+  const scratch = new URL(databaseUrl);
+  scratch.pathname = `/${DRILL_DB}`;
+  const sql = (q: string, url = databaseUrl) => run("psql", ["-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-c", q], url);
+  const drop = () => sql(`DROP DATABASE IF EXISTS ${DRILL_DB} WITH (FORCE)`);
+  await drop();
+  await sql(`CREATE DATABASE ${DRILL_DB}`);
+  try {
+    await restoreDatabase(scratch.toString(), dump);
+    const count = (t: string) => `(SELECT count(*) FROM ${t})`;
+    const row = (await sql(`SELECT ${[`"_prisma_migrations"`, `"Admin" WHERE role = 'OWNER'`, `"Event"`, `"Session"`, `"Photo"`].map(count).join(", ")}`, scratch.toString())).toString().trim();
+    const [migrations, owners, events, sessions, photos] = row.split("|").map(Number);
+    if (!migrations || !owners) throw new Error("The backup restored, but there's no owner account or version history in it");
+    return { events, sessions, photos };
+  } finally { await drop(); }
+}

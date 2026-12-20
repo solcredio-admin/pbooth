@@ -82,6 +82,9 @@ export class EventsService {
     if (current.status === EventStatus.ARCHIVED) {
       throw new ApiError(HttpStatus.CONFLICT, "EVENT_ARCHIVED", "Archived events can't be edited");
     }
+    if ((body.acceptVouchers ?? current.acceptVouchers) === false && (body.acceptQr ?? current.acceptQr) === false) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Allow vouchers, QR payment or both");
+    }
     const { date, startTime, endTime, timeZone, config, ...rest } = body;
     const times = date && startTime && endTime && timeZone ? { timeZone, ...eventWindow(date, startTime, endTime, timeZone) } : {};
     const e = await this.db.event.update({

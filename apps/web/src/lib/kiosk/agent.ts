@@ -13,11 +13,13 @@ export interface AgentStatus {
 }
 export interface AgentJob { id: string; status: "queued" | "submitting" | "submitted" | "printing" | "completed" | "failed" | "cancelled"; error: string | null }
 
-export function useAgent(boothCode: string | undefined, wanted: boolean) {
+export function useAgent(boothCode: string | undefined, wanted: boolean, guest: boolean) {
   const [available, setAvailable] = useState(false);
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const token = useRef<string | null>(null);
+  const guestRef = useRef(guest);
+  guestRef.current = guest;
   const [tokenState, setTokenState] = useState<string | null>(null);
 
   const call = useCallback(async (path: string, init: RequestInit = {}) => {
@@ -41,7 +43,7 @@ export function useAgent(boothCode: string | undefined, wanted: boolean) {
           token.current = (await p.json()).token;
           setTokenState(token.current);
         }
-        const s = await call("/status");
+        const s = await call(guestRef.current ? "/status?guest=1" : "/status");
         if (s.ok) { setStatus(await s.json()); setAvailable(true); setProblem(null); }
       } catch {
         if (!stop) { setAvailable(false); setProblem("The pbooth agent isn't running on this computer"); }

@@ -11,12 +11,12 @@ export const metadata: Metadata = { title: "Settings" };
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ history?: string }> }) {
   const { history } = await searchParams;
   const { admin } = await apiGet<{ admin: Me }>("/auth/me");
-  const owner = admin.role === "OWNER" || admin.role === "SUPER_ADMIN"; // settings; users are the owner's alone
+  const owner = admin.role === "OWNER" || admin.role === "SUPER_ADMIN"; // settings; users and backups are the owner's alone
   // admin-only data is only fetched for admins (the API would refuse it anyway)
   const [storage, backups, users, alerts] = owner
     ? await Promise.all([
         apiGet<{ enabled: boolean; bucket: string | null }>("/storage/status"),
-        apiGet<BackupList>("/backups"),
+        admin.role === "OWNER" ? apiGet<BackupList>("/backups") : null,
         admin.role === "OWNER" ? apiGet<{ items: UserRow[] }>("/users").then((r) => r.items) : null,
         apiGet<AlertsStatus>("/alerts"),
       ])

@@ -35,9 +35,10 @@
    change signs out other sessions.
 4. **CSRF:** SameSite=Strict cookies plus an Origin check on every non-GET request
    (must equal `APP_ORIGIN`).
-5. **Brute force:** 10 login attempts per IP per 15 min, plus a global cap of 20 failed sign-ins
-   per 15 min across all IPs (one admin account, so a distributed guesser is capped too). Wrong
-   emails take as long as wrong passwords (dummy argon2 verify).
+5. **Brute force:** 10 login attempts per IP per 15 min, plus a per-account cap of 20 failed sign-ins
+   per 15 min across all IPs (keyed by hashed username, so a distributed guesser is capped without
+   letting one login flood lock out other accounts). Wrong emails take as long as wrong passwords
+   (dummy argon2 verify).
 6. **Validation:** Zod schemas on every body, query and path param, via Nest 12's built-in
    Standard Schema pipe. Errors always look like `{ "error": { "code", "message", "details?" } }`.
 7. **Time zones:** exact instants in UTC (`timestamptz`) plus the IANA zone. Times are entered on
@@ -174,9 +175,11 @@ discovery, job-level sync lists (only counts today), uptime history.
   - Guests read `/galleries/:token` from their own browser (per-guest rate limits). Unknown, disabled
     or expired all give the same 404.
   - Views are counted. Event-wide links are rotatable.
-- **Retention:** an hourly job deletes the objects and closes the galleries of events past
-  `endsAt + galleryRetentionDays`. Admins can delete a photo, a session or a whole event at any time.
-  Rows are kept as DELETED for counts and the audit log.
+- **Retention:** an hourly job deletes the objects and closes the galleries of managed events past
+  `endsAt + galleryRetentionDays`. Self-service events run indefinitely: individual photos are deleted
+  `galleryRetentionDays` after they were taken, session galleries expire `galleryRetentionDays` after
+  creation, and event galleries stay open. Admins can delete a photo, a session or a whole event at
+  any time. Rows are kept as DELETED for counts and the audit log.
 - **Export** streams a store-only ZIP straight from the bucket. The Next rewrite timeout is raised for it.
 - **Privacy:** the kiosk shows a consent line before shooting (retention days, link-only sharing),
   and every gallery has a privacy footer with its deletion date. Presigned URLs are never logged.

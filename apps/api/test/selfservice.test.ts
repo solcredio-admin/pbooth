@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
 import { describe, expect, inject, it } from "vitest";
 import { call, login, newEvent } from "./helpers.js";
 
@@ -22,7 +23,7 @@ describe.skipIf(!url)("self-service events: vouchers, payments, cashiers", () =>
     const kiosk = (await call("/kiosk/pair", { method: "POST", ip: IP, body: { boothCode: booth.code, code } })).setCookie!.split(";")[0];
     const K = (path: string, init: Parameters<typeof call>[1] = {}) => call(path, { cookie: kiosk, ip: IP, ...init });
     const cfg = (await K(`/kiosk/config?booth=${booth.code}`)).body;
-    expect(cfg.event.selfService).toEqual({ priceCentavos: 15000, currency: "PHP", freeSessions: false, vouchers: true, qr: true });
+    expect(cfg.event.selfService).toEqual({ priceCentavos: 15000, currency: "PHP", freeSessions: false, vouchers: true, qr: true, offlineVouchers: [] });
 
     const start = (paymentId?: string) => K("/sessions", { method: "POST", body: { id: randomUUID(), galleryToken: randomBytes(32).toString("base64url"), ...(paymentId ? { paymentId } : {}) } });
     expect((await start()).body.error.code).toBe("PAYMENT_REQUIRED"); // no voucher, no session
@@ -65,6 +66,74 @@ describe.skipIf(!url)("self-service events: vouchers, payments, cashiers", () =>
     expect((await start()).status).toBe(201);
     expect((await K("/kiosk/redeem", { method: "POST", body: { code: unli.codes[0] } })).body.error.code).toBe("NO_PAYMENT_NEEDED");
     expect((await O(`/events/${ev.id}/revenue`)).body.all.byMethod.FREE.sessions).toBe(1);
+  });
+
+  it("codes made for one booth work only there, and without internet: each counts once, whatever is sent again", async () => {
+    const IP = "10.0.36.1";
+    const owner = await login(IP);
+    const O = (path: string, init: Parameters<typeof call>[1] = {}) => call(path, { cookie: owner, ip: IP, ...init });
+    const ev = (await O("/events", { method: "POST", body: { ...newEvent, name: `Offline ${Date.now()}`, kind: "SELF_SERVICE", priceCentavos: 15000 } })).body;
+    const pair = async (name: string) => {
+      const b = (await O("/booths", { method: "POST", body: { name } })).body;
+      await O(`/events/${ev.id}/booths`, { method: "POST", body: { boothId: b.id } });
+      const { code } = (await O(`/booths/${b.id}/kiosk-code`, { method: "POST" })).body;
+      const cookie = (await call("/kiosk/pair", { method: "POST", ip: IP, body: { boothCode: b.code, code } })).setCookie!.split(";")[0];
+      const K = (path: string, init: Parameters<typeof call>[1] = {}) => call(path, { cookie, ip: IP, ...init });
+      const config = async () => (await K(`/kiosk/config?booth=${b.code}`)).body;
+      const beat = async () => (await K("/kiosk/heartbeat", { method: "POST", body: {} })).body.configVersion;
+      const start = (body: object, id = randomUUID()) => K("/sessions", { method: "POST", body: { id, eventId: ev.id, galleryToken: randomBytes(32).toString("base64url"), ...body } });
+      return { ...b, K, config, beat, start };
+    };
+    const [a, b] = [await pair("Offline A"), await pair("Offline B")];
+    await O(`/events/${ev.id}/activate`, { method: "POST" });
+    const before = (await a.config()).version;
+    const made = (await O(`/events/${ev.id}/vouchers`, { method: "POST", body: { kind: "ONE_TIME", count: 4, boothId: a.id } })).body;
+    expect((await O(`/events/${ev.id}/vouchers`, { method: "POST", body: { kind: "UNLIMITED", boothId: a.id } })).body.error.code).toBe("ONE_TIME_ONLY");
+    expect((await O(`/events/${ev.id}/vouchers`, { method: "POST", body: { kind: "ONE_TIME", boothId: randomUUID() } })).body.error.code).toBe("BOOTH_NOT_BOOKED");
+
+    // the booth notices by itself and gets hashes, never codes; the other booth gets nothing
+    const cfg = await a.config();
+    expect(cfg.version).not.toBe(before);
+    expect(await a.beat()).toBe(cfg.version);
+    expect(cfg.event.selfService.offlineVouchers).toHaveLength(4);
+    expect(JSON.stringify(cfg)).not.toContain(made.codes[0]);
+    expect((await b.config()).event.selfService.offlineVouchers).toEqual([]);
+    // the kiosk computes the same hash with the browser's own crypto
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(made.codes[0].replace("-", "")), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: new TextEncoder().encode(`${a.id}:${ev.id}`), iterations: 100_000 }, key, 256);
+    expect(cfg.event.selfService.offlineVouchers.map((v: { hash: string }) => v.hash)).toContain(Buffer.from(bits).toString("hex"));
+
+    expect((await b.K("/kiosk/redeem", { method: "POST", body: { code: made.codes[0] } })).body.error.code).toBe("INVALID_VOUCHER");
+    expect((await b.start({ voucherCode: made.codes[0] })).body.error.code).toBe("PAYMENT_REQUIRED");
+
+    // taken offline an hour ago, arriving now; sent twice, it's still one sale; another session can't reuse it
+    const id = randomUUID(), startedAt = new Date(Date.now() - 3600_000).toISOString();
+    expect((await a.start({ voucherCode: made.codes[0], startedAt }, id)).status).toBe(201);
+    expect((await a.start({ voucherCode: made.codes[0], startedAt }, id)).status).toBe(201);
+    expect((await a.start({ voucherCode: made.codes[0] })).body.error.code).toBe("PAYMENT_REQUIRED");
+    // redeemed online but the booth never got the answer: the same sale is used
+    expect((await a.K("/kiosk/redeem", { method: "POST", body: { code: made.codes[1] } })).status).toBe(200);
+    expect((await a.start({ voucherCode: made.codes[1] })).status).toBe(201);
+    // voided while the booth was offline: the guest was already served
+    const list = (await O(`/events/${ev.id}/vouchers`)).body.items as { id: string; hint: string; booth: { name: string } }[];
+    expect(list[0].booth.name).toBe("Offline A");
+    await O(`/events/${ev.id}/vouchers/${list.find((v) => made.codes[2].endsWith(v.hint))!.id}/void`, { method: "POST" });
+    expect((await a.start({ voucherCode: made.codes[2] })).status).toBe(201);
+    expect((await O(`/events/${ev.id}/revenue`)).body.all).toMatchObject({ sessions: 3, amountCentavos: 45000 });
+    expect((await a.config()).event.selfService.offlineVouchers).toHaveLength(1);
+    // the guest of an offline session quotes the voucher code when asking for help
+    expect((await a.K("/kiosk/help", { method: "POST", body: { reason: "NO_PRINT", reference: made.codes[0] } })).body.reference).toMatch(/^.{4}-.{4}$/);
+    // redeeming dies halfway (here: no payment can be written): the code isn't used up, so the session can still claim it
+    const [cut] = (await O(`/events/${ev.id}/vouchers`, { method: "POST", body: { kind: "ONE_TIME", boothId: a.id } })).body.codes as string[];
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    await db.query(`ALTER TABLE "Payment" ADD CONSTRAINT no_more CHECK (false) NOT VALID`);
+    try { expect((await a.K("/kiosk/redeem", { method: "POST", body: { code: cut } })).status).toBe(500); }
+    finally { await db.query(`ALTER TABLE "Payment" DROP CONSTRAINT no_more`); await db.end(); }
+    expect((await a.start({ voucherCode: cut })).status).toBe(201);
+    // a code made for any booth can't be claimed this way
+    const any = (await O(`/events/${ev.id}/vouchers`, { method: "POST", body: { kind: "ONE_TIME" } })).body;
+    expect((await a.start({ voucherCode: any.codes[0] })).body.error.code).toBe("PAYMENT_REQUIRED");
   });
 
   it("cashiers see only their assigned events: vouchers and sales, not the event itself, price, share or unlimited codes", async () => {

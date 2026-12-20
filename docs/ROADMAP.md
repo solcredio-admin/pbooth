@@ -9,24 +9,24 @@ needs another. Points (S = 1, S-M = 2, M = 3, L = 6) show how much code each pha
 | Phase | For | Points |
 |---|---|---|
 | 11 | Managed events | done |
-| 12 | Both | 15: 12.1-12.3 built (6), 12.4-12.6 to do (9) |
+| 12 | Both | built: 12.1-12.3 live, 12.4-12.6 not deployed yet |
 | 13 | Self-service | 21, + 6 for bookings (moved here) |
 
 Phase 13 is the biggest: split it in two when it starts if it's too long to ship at once.
 
 **Done alongside (2026-11-27), not in the plan:**
 - Production moved to Emeruth behind Averion's Caddy (Stravex and Veldora went offline), restored from the newest
-  daily R2 backup (Nov 25). Restoring an older backup over a newer schema fails (the in-app restore needs a fix
-  before anyone relies on it); it was done by hand into an empty database.
+  daily R2 backup (Nov 25). Restoring an older backup over a newer schema failed then (done by hand into an empty
+  database); fixed in 12.6.
 - Telegram spam fixed: reminders at most daily, parked booths quiet. Deployed.
 - Design audit (14/20) and fixes: readable danger red, one focus ring, native dialogs, reduced motion that keeps
   feedback, refreshes that pause in hidden tabs, buttons defined once, phone menu, kiosk button contrast.
-  DESIGN.md written. Pushed, not deployed.
+  DESIGN.md written. Deployed 2026-12-11.
 - A permanent development copy on Emeruth, tailnet only: https://pbooth-dev.ts.solcredio.net (`tools/dev-stack.sh`,
   `tools/seed-dev.mjs`). Every admin page, the kiosk and the galleries were checked there as every role.
 
-**Still open from that work:** the test that catches a change that skips the audit log (12.2); ~150 colour,
-radius and font-size values outside DESIGN.md's scale (a visual tidy-up); Emeruth's disk at 91%.
+**Still open from that work:** ~150 colour, radius and font-size values outside DESIGN.md's scale (a visual
+tidy-up).
 
 **Before phase 11:** phase 10 deployed; one real PayMongo test payment and refund; one real Telegram bot; one
 print on the Canon G1010; the lockdown steps tried on one real booth. Any of these can change the plans below.
@@ -92,7 +92,7 @@ across events instead of set up each time.
 
 ## Phase 12: both kinds of event
 
-### 12.1 Telegram for everything (S) - built and pushed 2026-11-27 (CI passed), not deployed yet
+### 12.1 Telegram for everything (S) - done, live since 2026-12-11
 
 Built: reminders at most daily; a booth silent for a day is parked (closes quietly); managed events alert from an
 hour before they start until they end; a new "Backups, photos, storage" kind (no backup in 26 hours, storage not
@@ -106,12 +106,13 @@ a booth unused for a day is "parked", not an alert.
 Managed events (same rules, muted outside the event's times), failed backups, photo processing failures, storage
 errors. Server up/down stays with Gatus, since pbooth can't report its own outage.
 
-### 12.2 Audit log in Settings (S-M) - built and pushed 2026-11-27 (CI passed), not deployed yet
+### 12.2 Audit log in Settings (S-M) - done, live since 2026-12-11
 
 Built: Settings → Audit log for the owner and super admins, with account (name and role kept with each entry), kind,
 dates, guests on request, old → new values for events, booths, stations and users (secrets only as "changed"),
 CSV, and History links on event, booth and station pages. Kept a year; money and account entries for good.
-Not built: the test that catches a change endpoint that records nothing.
+`test/audit-coverage.test.ts` follows every admin endpoint that changes something to the audit log and fails if one
+records nothing (added 2026-12-20; it found the alert chats' kinds, now recorded).
 
 Who changed what, and when. The server has recorded most changes since phase 1 (the `AuditLog` table: account, action,
 what it was done to, IP); nothing shows it yet.
@@ -129,15 +130,15 @@ what it was done to, IP); nothing shows it yet.
 - Guest actions (voucher tries, pairing) are noisy: hidden until asked for.
 - To decide: how long to keep it (proposed: 1 year; money and user changes for good).
 
-### 12.3 User roles (M) - built and pushed 2026-11-27 (CI passed), not deployed yet
+### 12.3 User roles (M) - done, live since 2026-12-11
 
 Built as the table below, with the four proposed answers: event admins book booths and keep galleries; cashiers
 make vouchers and give replacement vouchers; super admins refund money; sales admins don't see photos.
 
 | | Owner | Super admin | Event admin | Hardware admin (was Booth admin) | Sales admin (new) | Kiosk admin (was Kiosk operator) | Cashier |
 |---|---|---|---|---|---|---|---|
-| Users and roles | manage | no | no | no | no | no | no |
-| Settings, backups, storage, alerts | manage | manage | no | no | no | no | no |
+| Users, roles, database backups | manage | no | no | no | no | no | no |
+| Settings (storage, alerts, audit log) | manage | manage | no | no | no | no | no |
 | Events | manage | manage | manage | see | see | **assigned only**, see | **assigned only**, see |
 | Booths and stations (and stuck prints) | manage | manage | see | manage | see | only to open the kiosk | no |
 | Sales tab | all | all | no | no | see all | no | no |
@@ -168,7 +169,14 @@ cashiers still make vouchers and hand out replacement vouchers? Proposed: yes, f
 with owner and super admin. (3) May a super admin refund money? Proposed: yes. (4) Does an event admin see event
 galleries and photos? Proposed: yes, as today; sales admin: no.
 
-### 12.4 Remote booth control (M)
+### 12.4 Remote booth control (M) - built 2026-12-20, not deployed yet
+
+Built: the table below, on the booth and station pages. Two differences from the plan: pausing is a setting, not an
+order, so it survives an outage and lasts until someone resumes; and reloading doesn't wait for unsent photos, since
+they're kept on the kiosk and go on uploading after it. The agent (0.6.0) runs under a small supervisor that restarts
+it and goes back a version when an update can't check in.
+**To do once, after deploying:** reload each open kiosk by hand, and run the installer on each agent computer.
+Tested with a real agent on a Mac (restart, update, a broken update rolled back); not yet on Linux or Windows.
 
 | Command | Runs on | Notes |
 |---|---|---|
@@ -182,7 +190,10 @@ galleries and photos? Proposed: yes, as today; sales admin: no.
 Commands expire after 2 minutes (a booth back from an outage doesn't obey old orders), are audited, and are for
 the owner and booth admins. A picture of the idle screen could come later through the agent.
 
-### 12.5 Boomerang GIF (M)
+### 12.5 Boomerang GIF (M) - built 2026-12-20, not deployed yet
+
+Built as planned, at 480 px so phones open it quickly. Needs a countdown of 2 seconds or more; the liveliest shot is
+used. Tested with a browser's fake camera; not yet with a real webcam or a DSLR's live view.
 
 Short loop (forward and back) next to the photo in the guest's gallery; never printed.
 - The kiosk keeps the last ~1.5 s of live view before each shot (about 12 frames, 640 px wide) and uploads the
@@ -191,7 +202,13 @@ Short loop (forward and back) next to the photo in the guest's gallery; never pr
 - About 2-4 MB each: it counts toward storage and follows the same deletion date. Off by default, per event.
 - Free self-service sessions have no gallery, so no GIF.
 
-### 12.6 Bad-day readiness (M)
+### 12.6 Bad-day readiness (M) - built 2026-12-20, not deployed yet
+
+Built: a restore test every 30 days into a scratch database on the same server (not `pbooth-dev`, which would put real
+guests' data on a stack with a test password), with the result on Telegram and in Settings → Backups; restoring an
+older backup over a newer version; vouchers made for one booth, which it takes without internet; and
+[OPERATIONS.md](OPERATIONS.md): moving to another server (rehearsed locally) and changing keys.
+
 - **Restore drill:** one command that restores the newest backup onto `pbooth-dev` and checks it, monthly, with a
   Telegram result. Backups that were never restored are only a hope.
 - **Offline vouchers:** a booth keeps a limited number of signed one-time codes it can accept without internet.
@@ -199,7 +216,7 @@ Short loop (forward and back) next to the photo in the guest's gallery; never pr
 - **Second way in:** a written plan and tested steps for moving pbooth to another server.
 - **Key rotation:** PayMongo, R2 and Telegram keys changed without downtime, and a list of what each one can do.
 
-**Next:** 12.4 remote booth control, then 12.5 and 12.6.
+**Next:** deploy 12.4-12.6, then phase 13.
 
 **Order:** as listed. The audit log comes before the roles, so the role changes are recorded; the GIF needs
 nothing else, so it can move; bad-day readiness closes the phase, once everything it must restore exists.

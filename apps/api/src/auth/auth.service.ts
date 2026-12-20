@@ -21,9 +21,12 @@ export class AuthService {
 
   async login(username: string, password: string, meta: { ip?: string; userAgent?: string }) {
     username = username.trim().toLowerCase();
+    // Hash the username so failed attempts are tracked per account (preventing one bogus login
+    // flood from locking out other admins) without storing mistyped passwords in audit logs.
+    const targetHash = hashToken(username);
     const since = new Date(Date.now() - this.cfg.LOGIN_WINDOW_MINUTES * 60_000);
     const recentFailures = await this.db.auditLog.count({
-      where: { action: "auth.login.failed", at: { gte: since } },
+      where: { action: "auth.login.failed", entityType: "username", entityId: targetHash, at: { gte: since } },
     });
     if (recentFailures >= ACCOUNT_FAILURE_LIMIT) {
       throw new ApiError(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "Too many failed sign-ins. Try again later.");
@@ -33,7 +36,7 @@ export class AuthService {
     const ok = await verifyPassword(admin?.passwordHash ?? (await dummyHash()), password);
     // A disabled account fails exactly like a wrong password: nothing tells a guesser it exists.
     if (!admin || !ok || admin.disabled) {
-      await this.audit.record({ actor: "anonymous", action: "auth.login.failed", ip: meta.ip });
+      await this.audit.record({ actor: "anonymous", action: "auth.login.failed", entityType: "username", entityId: targetHash, ip: meta.ip });
       throw new ApiError(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Wrong username or password");
     }
 

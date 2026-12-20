@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../prisma.service.js";
 import { StorageService } from "../storage/storage.service.js";
 import { PhotosService } from "../photos/photos.service.js";
+import { fileOf } from "../photos/boomerang.js";
 import type { Writable } from "node:stream";
 import { notFound } from "../common/errors.js";
 
@@ -16,9 +17,14 @@ export class GalleriesService {
   private async open(token: string) {
     const g = await this.db.gallery.findUnique({ where: { token }, include: { event: { include: { config: true } } } });
     const days = g?.event.config?.galleryRetentionDays ?? 30;
-    const expiresAt = g ? new Date(g.event.endsAt.getTime() + days * 86400_000) : null;
-    if (!g || !g.enabled || g.event.config?.galleryEnabled === false || !this.storage.enabled || expiresAt! < new Date()) throw notFound("Gallery");
-    return { g, expiresAt: expiresAt!, days };
+    // Self-service events run indefinitely: session galleries expire `days` after they were taken,
+    // and event-wide galleries stay open (individual photos roll off via retention).
+    const expiresAt = !g ? null
+      : g.event.kind === "SELF_SERVICE"
+        ? (g.scope === "SESSION" ? new Date(g.createdAt.getTime() + days * 86400_000) : null)
+        : new Date(g.event.endsAt.getTime() + days * 86400_000);
+    if (!g || !g.enabled || g.event.config?.galleryEnabled === false || !this.storage.enabled || (expiresAt && expiresAt < new Date())) throw notFound("Gallery");
+    return { g, expiresAt, days };
   }
 
   async meta(token: string) {
@@ -47,7 +53,7 @@ export class GalleriesService {
     const { g } = await this.open(token);
     const photos = await this.db.photo.findMany({
       where: { status: "PROCESSED", ...(g.scope === "SESSION" ? { sessionId: g.sessionId! } : { eventId: g.eventId, kind: "DESIGN" as const }) },
-      orderBy: [{ createdAt: "asc" }, { index: "asc" }], select: { id: true, key: true, kind: true, index: true },
+      orderBy: [{ createdAt: "asc" }, { index: "asc" }], select: { id: true, key: true, previewKey: true, kind: true, index: true },
     });
     if (!photos.length) throw notFound("Photos");
     return { name: `${slugOf(g.event.name)}-photos`, photos };
@@ -71,7 +77,7 @@ export class GalleriesService {
         id: p.id, kind: p.kind, index: p.index, width: p.width, height: p.height,
         thumbUrl: await this.storage.presignGet(p.thumbKey ?? p.key),
         previewUrl: await this.storage.presignGet(p.previewKey ?? p.key),
-        downloadUrl: await this.storage.presignGet(p.key, `${slug}-${p.kind === "DESIGN" ? "design" : `photo-${p.index}`}-${(page - 1) * PAGE + i + 1}.jpg`),
+        downloadUrl: await this.storage.presignGet(fileOf(p).key, `${slug}-${fileOf(p).name}-${(page - 1) * PAGE + i + 1}.${fileOf(p).ext}`),
       }))),
     };
   }

@@ -13,11 +13,11 @@ const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 const jpeg = (w = 1200, h = 1800, color = "#1b1730") => sharp({ create: { width: w, height: h, channels: 3, background: color } }).jpeg().toBuffer();
 
 /** A live event with a paired kiosk and one started session (with its QR gallery token). */
-async function liveSession(name: string, config: Record<string, unknown> = { saveOriginals: true }) {
+async function liveSession(name: string, config: Record<string, unknown> = { saveOriginals: true }, ip = IP) {
   const admin = await login();
   const { body: booth } = await call("/booths", { method: "POST", body: { name }, cookie: admin });
   const { body: code } = await call(`/booths/${booth.id}/kiosk-code`, { method: "POST", cookie: admin });
-  const paired = await call("/kiosk/pair", { method: "POST", body: { boothCode: booth.code, code: code.code } });
+  const paired = await call("/kiosk/pair", { method: "POST", ip, body: { boothCode: booth.code, code: code.code } });
   const kiosk = paired.setCookie!.split(";")[0];
   const { body: event } = await call("/events", { method: "POST", body: { ...newEvent, name: `${name} Event`, config }, cookie: admin });
   await call(`/events/${event.id}/booths`, { method: "POST", body: { boothId: booth.id }, cookie: admin });
@@ -28,7 +28,7 @@ async function liveSession(name: string, config: Record<string, unknown> = { sav
   return { admin, kiosk, booth, event, sessionId, galleryToken };
 }
 
-async function upload(kiosk: string, sessionId: string, file: Buffer, kind: "DESIGN" | "ORIGINAL" = "DESIGN", index = 0) {
+async function upload(kiosk: string, sessionId: string, file: Buffer, kind: "DESIGN" | "ORIGINAL" | "BOOMERANG" = "DESIGN", index = 0) {
   const photoId = randomUUID();
   const a = await call("/photos/upload-authorize", { method: "POST", cookie: kiosk, body: { photoId, sessionId, kind, index, sha256: sha(file), size: file.length, contentType: "image/jpeg" } });
   expect(a.status).toBe(200);
@@ -89,6 +89,33 @@ describe.skipIf(!base || !s3)("photos, processing and galleries (real S3-compati
     expect(shot.status).toBe(409);
     expect(shot.body.error.code).toBe("ORIGINALS_OFF");
     expect((await call("/photos/upload-authorize", { method: "POST", cookie: kiosk, body: body("DESIGN", 0) })).status).toBe(200);
+  });
+
+  it("makes a boomerang GIF from the kiosk's stacked frames, only when the event wants one", async () => {
+    const frame = (i: number) => sharp({ create: { width: 64, height: 48, channels: 3, background: { r: i * 20, g: 80, b: 200 } } }).raw().toBuffer();
+    const strip = await sharp(Buffer.concat(await Promise.all([...Array(12).keys()].map(frame))), { raw: { width: 64, height: 48 * 12, channels: 3 } }).jpeg().toBuffer();
+    const { admin, kiosk, sessionId, galleryToken } = await liveSession("Loop Booth", { boomerang: true }, "10.0.5.2");
+    for (const [file, kind] of [[strip, "BOOMERANG"], [await jpeg(300, 200), "DESIGN"]] as const) {
+      const { photoId } = await upload(kiosk, sessionId, file, kind);
+      await call("/photos/upload-complete", { method: "POST", cookie: kiosk, body: { photoId } });
+      await waitFor(admin, photoId, "PROCESSED");
+    }
+    const { items } = (await call(`/galleries/${galleryToken}/photos`)).body;
+    expect(items.map((p: { kind: string }) => p.kind)).toEqual(["DESIGN", "BOOMERANG"]);
+    expect([items[1].width, items[1].height]).toEqual([64, 48]);
+    for (const u of [items[1].previewUrl, items[1].downloadUrl]) {
+      const gif = await sharp(Buffer.from(await (await fetch(u)).arrayBuffer()), { animated: true }).metadata();
+      expect(gif).toMatchObject({ format: "gif", pages: 22, pageHeight: 48, loop: 0 }); // 12 there, 10 back
+    }
+    expect(decodeURIComponent(items[1].downloadUrl)).toContain("boomerang-2.gif");
+
+    const bad = await upload(kiosk, sessionId, await jpeg(64, 100), "BOOMERANG");
+    await call("/photos/upload-complete", { method: "POST", cookie: kiosk, body: { photoId: bad.photoId } });
+    expect((await waitFor(admin, bad.photoId, "FAILED")).error).toMatch(/boomerang/);
+
+    const off = await liveSession("No Loop Booth", {}, "10.0.5.2");
+    const r = await call("/photos/upload-authorize", { method: "POST", cookie: off.kiosk, body: { photoId: randomUUID(), sessionId: off.sessionId, kind: "BOOMERANG", index: 0, sha256: sha(strip), size: strip.length, contentType: "image/jpeg" } });
+    expect(r.body.error.code).toBe("BOOMERANG_OFF");
   });
 
   it("won't confirm a photo that never arrived", async () => {

@@ -78,6 +78,12 @@ version or roll back, set `PBOOTH_IMAGE` to that tag in Emeruth's `.env` and run
 A booth can be booked for several events but serves only one **live** event at a time. Going live
 with a booth that's busy elsewhere is refused. **Revoke** cuts a booth computer off immediately.
 
+**Remote control** (booth page, for who manages booths): what's on the kiosk's screen (its name, never a picture),
+pause ("Be right back", until you resume it), reload the kiosk, restart the agent, and update the agent to this
+server's version. A guest mid-session finishes first (an agent order gives up, and says so, if the booth stays busy for 5 minutes).
+Orders not picked up within 2 minutes are dropped.
+Agents older than 0.6.0 need the installer once more; kiosks opened before this version, one reload by hand.
+
 ### Simulated booth (no hardware)
 
 Needs `ALLOW_SIMULATED_BOOTHS=true` on the server (on for staging, off for production):
@@ -187,7 +193,8 @@ as a file instead of opening in the browser.
 `-preview.jpg` (1600 px) beside each. By default only the finished **design** is saved. Turn on
 "Also save each individual photo" on an event to keep every shot too (more storage; enables the
 individual-photos ZIP and per-shot downloads in galleries). The server refuses individual shots for
-events that don't keep them.
+events that don't keep them. "Add a boomerang" puts a short back-and-forth GIF of the liveliest shot in the guest's
+gallery: the kiosk sends 12 live-view frames as one JPEG and the server makes the GIF (never printed).
 
 **Galleries:**
 - Each guest's QR opens `/g/<token>` (256-bit random, no account).
@@ -223,6 +230,11 @@ and the venue's share. **Cashier** accounts see only the events assigned to them
 Cashiers): they make one-time vouchers, see its sales and handle its help requests (a new voucher),
 but don't edit or run the event, change the price or the share, or make unlimited codes.
 
+**Vouchers without internet:** make the batch for one booth ("Works at"). That booth then keeps the unused codes'
+hashes and takes them offline too; the sale arrives with the session. Those codes work at no other booth, so none
+can be used twice. A booth learns new codes while it's online (within a check-in), and a code voided while it's
+offline still works there until it's back.
+
 ### Users and roles
 
 `admin:create` makes the first account, an **Owner**. Everyone else is added in Settings → Users
@@ -231,8 +243,8 @@ enable, reset passwords and remove people.
 
 | Role | Can |
 |---|---|
-| Owner | Everything, including users and their roles |
-| Super admin | Everything except users and roles (settings, backups, storage, alerts, audit log, refunds) |
+| Owner | Everything, including users, roles and database backups |
+| Super admin | Everything except users, roles and database backups (storage, alerts, audit log, refunds) |
 | Event admin | Create, edit and run events; vouchers (no money totals); frames, galleries and exports; book booths; sees booths and stations |
 | Hardware admin | Booths and stations; opening kiosks; book booths; sees events |
 | Sales admin | Sees the Sales tab, every event's sales, vouchers and help requests, events, booths and stations; changes nothing |
@@ -240,26 +252,26 @@ enable, reset passwords and remove people.
 | Cashier | The vouchers, sales and help requests of the events assigned to them |
 
 The API checks the role on every request; routes are owner and super-admin only unless they say
-otherwise, and users and roles are the owner's alone. A disabled user, a new role or a reset password
+otherwise, and users, roles and database backups are the owner's alone. A disabled user, a new role or a reset password
 signs that person out everywhere at once. You can't disable, demote or remove yourself, and there is
 always at least one active Owner. Settings → Audit log (owner, super admin) shows who changed what.
 
 ## Backups
 
-The database lives in the `pbooth_pgdata` volume. Dump it daily:
+Once photo storage is set up, the server saves a database backup to the bucket every day (`backups/`, the latest 30)
+and restores the newest one into a scratch database every 30 days to prove it works. Settings → Backups has both as
+buttons. To put one back (it replaces the whole database, and saves the current data first):
 
 ```bash
-docker compose exec -T db pg_dump -U pbooth -Fc pbooth > pbooth-$(date +%F).dump
+docker compose exec app sh -c "cd /app/api && node dist/cli.js backup:list"
 ```
-
-Restore into an empty database:
 
 ```bash
-docker compose exec -T db pg_restore -U pbooth -d pbooth --clean --if-exists < pbooth-2026-11-21.dump
+docker compose exec app sh -c "cd /app/api && node dist/cli.js backup:restore --key backups/pbooth-XXXX.dump --yes" && docker compose restart app
 ```
 
-Copy dumps off the server (TrueNAS only once its pool health and free space are confirmed).
-Test a restore before relying on backups.
+A backup from an older version is fine: the restart updates it. Moving to another server, and changing keys:
+[docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Local development
 

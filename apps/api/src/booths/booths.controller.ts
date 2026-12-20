@@ -11,6 +11,7 @@ import { KIOSK_COOKIE, KIOSK_COOKIE_DAYS } from "../kiosk/kiosk.guard.js";
 import { CONFIG, type Config } from "../config.js";
 import { clientMeta } from "../common/request.js";
 import { EventsService } from "../events/events.service.js";
+import { boothCommandSchema, CommandsService } from "../commands/commands.service.js";
 import { scope } from "../events/events.controller.js";
 
 const uuid = (what: string) => ({ schema: z.string().uuid(`Not a valid ${what} id`) });
@@ -18,12 +19,13 @@ const actor = (r: Request) => `admin:${r.admin!.id}`;
 const kioskOf = (r: Request) => (r.admin!.role === "KIOSK" ? r.admin!.id : undefined);
 // Deleting needs the name typed back, so a stray click or replayed request can't do it.
 const staffPinSchema = z.object({ pin: z.string().regex(/^\d{4,8}$/, "4 to 8 digits").nullable() });
+const pauseSchema = z.object({ paused: z.boolean() });
 const deleteSchema = z.object({ confirmName: z.string().min(1).max(200) });
 
 @Allow("BOOTHS")
 @Controller("booths")
 export class BoothsController {
-  constructor(private readonly booths: BoothsService, private readonly kiosk: KioskService, @Inject(CONFIG) private readonly cfg: Config) {}
+  constructor(private readonly booths: BoothsService, private readonly kiosk: KioskService, private readonly commands: CommandsService, @Inject(CONFIG) private readonly cfg: Config) {}
 
   // event and sales admins see the booths; kiosk admins only those on their events
   @Allow("EVENTS", "BOOTHS", "SALES", "KIOSK")
@@ -66,6 +68,16 @@ export class BoothsController {
   @Post(":id/staff-pin") @HttpCode(200)
   staffPin(@Param("id", uuid("booth")) id: string, @Body({ schema: staffPinSchema }) body: z.infer<typeof staffPinSchema>, @Req() r: Request) {
     return this.booths.setStaffPin(id, body.pin, actor(r), r.ip);
+  }
+
+  @Post(":id/pause") @HttpCode(200)
+  pause(@Param("id", uuid("booth")) id: string, @Body({ schema: pauseSchema }) body: z.infer<typeof pauseSchema>, @Req() r: Request) {
+    return this.booths.setPaused(id, body.paused, actor(r), r.ip);
+  }
+
+  @Post(":id/commands") @HttpCode(200)
+  command(@Param("id", uuid("booth")) id: string, @Body({ schema: boothCommandSchema }) body: z.infer<typeof boothCommandSchema>, @Req() r: Request) {
+    return this.commands.toBooth(id, body.action, actor(r), r.ip);
   }
 
   @Post(":id/revoke") @HttpCode(200)

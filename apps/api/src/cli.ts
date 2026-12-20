@@ -7,6 +7,7 @@
 // Database backups (in the photo bucket, under backups/):
 //   node dist/cli.js backup:list
 //   node dist/cli.js backup:now
+//   node dist/cli.js backup:drill        (restores the newest into a scratch database, checks it, removes it)
 //   node dist/cli.js backup:restore --key backups/pbooth-....dump --yes  (or --file ./x.dump)
 //     Replaces the whole database. A safety backup of the current data is saved first.
 import { createInterface } from "node:readline";
@@ -18,7 +19,7 @@ import { usernameSchema } from "./users/users.service.js";
 import { loadConfig } from "./config.js";
 import { StorageService } from "./storage/storage.service.js";
 import { BACKUP_PREFIX } from "./backups/backups.service.js";
-import { dumpDatabase, restoreDatabase } from "./backups/pg.js";
+import { dumpDatabase, restoreDatabase, testRestore } from "./backups/pg.js";
 
 const [cmd, ...args] = process.argv.slice(2);
 const flag = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -82,7 +83,7 @@ async function main() {
     } else if (cmd?.startsWith("backup:")) {
       await backupCommand(db);
     } else {
-      console.log("Commands: admin:create --username <name> [--password-stdin] | admin:reset-password [--username <name>] [--password-stdin] | backup:list | backup:now | backup:restore --key <key>|--file <path> --yes");
+      console.log("Commands: admin:create --username <name> [--password-stdin] | admin:reset-password [--username <name>] [--password-stdin] | backup:list | backup:now | backup:drill | backup:restore --key <key>|--file <path> --yes");
       process.exitCode = cmd ? 1 : 0;
     }
   } finally {
@@ -108,6 +109,13 @@ async function backupCommand(db: PrismaClient) {
     const b = await save("pbooth");
     await db.auditLog.create({ data: { actor: "cli", action: "backup.create", entityType: "backup", entityId: b.key, metadata: { size: b.size } } });
     console.log(`Saved ${b.key} (${b.size} bytes).`);
+  } else if (cmd === "backup:drill") {
+    if (!storage.enabled) throw new Error("Photo storage (S3_*) isn't configured");
+    const newest = (await storage.list(BACKUP_PREFIX)).find((o) => o.key.startsWith(`${BACKUP_PREFIX}pbooth-`));
+    if (!newest) throw new Error("There's no backup to test yet");
+    const found = await testRestore(cfg.DATABASE_URL, await storage.get(newest.key));
+    await db.auditLog.create({ data: { actor: "cli", action: "backup.drill", entityType: "backup", entityId: newest.key, metadata: found } });
+    console.log(`${newest.key} restores: ${found.events} events, ${found.sessions} sessions, ${found.photos} photos.`);
   } else if (cmd === "backup:restore") {
     const key = flag("--key"), file = flag("--file");
     if (!key && !file) throw new Error("Pass --key <backup key> or --file <path>");

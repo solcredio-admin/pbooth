@@ -65,7 +65,7 @@ export class RefundsService implements OnModuleInit, OnModuleDestroy {
     if (body.reference || body.paymentId) {
       const c = body.reference ? normalizeEnrollmentCode(body.reference) : "";
       p = await this.db.payment.findFirst({
-        where: { eventId: e.id, status: "PAID", ...(body.reference ? { reference: `${c.slice(0, 4)}-${c.slice(4)}` } : { id: body.paymentId, boothId }) }, select: { id: true, reference: true },
+        where: { eventId: e.id, status: "PAID", ...(body.reference ? { OR: [{ reference: `${c.slice(0, 4)}-${c.slice(4)}` }, { voucher: { kind: "ONE_TIME", codeHash: hashToken(c) } }] } : { id: body.paymentId, boothId }) }, select: { id: true, reference: true },
       });
       if (!p) throw new ApiError(HttpStatus.NOT_FOUND, "UNKNOWN_REFERENCE", "That reference isn't a payment here");
     }
@@ -88,11 +88,11 @@ export class RefundsService implements OnModuleInit, OnModuleDestroy {
 
   // ---------- by itself ----------
 
-  /** Paid, but no photos ever came of it. Booths that are offline are left alone: their sessions may still arrive. */
+  /** (createdAt too: a sale made offline arrives late, and its photos just after it.) Paid, but no photos ever came of it. Booths that are offline are left alone: their sessions may still arrive. */
   private async flagFailed() {
     const now = Date.now();
     const rows = await this.db.payment.findMany({
-      where: { status: "PAID", amountCentavos: { gt: 0 }, paidAt: { lt: new Date(now - this.cfg.REFUND_FLAG_MINUTES * 60_000), gt: new Date(now - 86_400_000) }, refundRequests: { none: {} }, event: { status: { in: ["ACTIVE", "COMPLETED"] } } },
+      where: { status: "PAID", amountCentavos: { gt: 0 }, paidAt: { lt: new Date(now - this.cfg.REFUND_FLAG_MINUTES * 60_000), gt: new Date(now - 86_400_000) }, createdAt: { lt: new Date(now - this.cfg.REFUND_FLAG_MINUTES * 60_000) }, refundRequests: { none: {} }, event: { status: { in: ["ACTIVE", "COMPLETED"] } } },
       include: { event: { select: { id: true, name: true } } }, take: 50, orderBy: { paidAt: "desc" },
     });
     for (const p of rows) {

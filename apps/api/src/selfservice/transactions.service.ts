@@ -39,13 +39,16 @@ export class TransactionsService {
   private rows(where: Prisma.PaymentWhereInput, skip: number, take: number) {
     return this.db.payment.findMany({ where, orderBy: { createdAt: "desc" }, skip, take, include: { event: { select: { name: true, timeZone: true, partnerSharePercent: true } }, voucher: { select: { hint: true } } } });
   }
-  private async booths() { return new Map((await this.db.booth.findMany({ select: { id: true, name: true } })).map((b) => [b.id, b.name])); }
+  private async booths(scope?: EventScope) {
+    const where: Prisma.BoothWhereInput = scope?.cashierId ? { events: { some: { event: { cashiers: { some: { adminId: scope.cashierId } } } } } } : {};
+    return new Map((await this.db.booth.findMany({ where, select: { id: true, name: true } })).map((b) => [b.id, b.name]));
+  }
 
   async list(q: TransactionsQuery, scope?: EventScope) {
     const where = await this.where(q, scope);
     const [rows, total, sums, booths] = await Promise.all([
       this.rows(where, (q.page - 1) * PAGE, PAGE), this.db.payment.count({ where }),
-      this.db.payment.groupBy({ by: ["eventId", "status"], where, _sum: { amountCentavos: true }, _count: { _all: true } }), this.booths(),
+      this.db.payment.groupBy({ by: ["eventId", "status"], where, _sum: { amountCentavos: true }, _count: { _all: true } }), this.booths(scope),
     ]);
     const percent = new Map((await this.db.event.findMany({ where: { id: { in: sums.map((s) => s.eventId) } }, select: { id: true, partnerSharePercent: true } })).map((e) => [e.id, e.partnerSharePercent ?? 0]));
     const sum = (f: (s: (typeof sums)[number]) => boolean) => sums.filter(f).reduce((a, s) => a + (s._sum.amountCentavos ?? 0), 0);
@@ -67,7 +70,7 @@ export class TransactionsService {
   async csv(q: TransactionsQuery, scope?: EventScope) {
     const where = await this.where(q, scope);
     if (await this.db.payment.count({ where }) > MAX_CSV) throw new ApiError(HttpStatus.BAD_REQUEST, "TOO_MANY", `More than ${MAX_CSV} rows; pick a shorter date range`);
-    const [rows, booths] = await Promise.all([this.rows(where, 0, MAX_CSV), this.booths()]);
+    const [rows, booths] = await Promise.all([this.rows(where, 0, MAX_CSV), this.booths(scope)]);
     const peso = (c: number) => Number((c / 100).toFixed(2));
     if (q.daily) {
       const days = new Map<string, { event: string; sessions: number; paid: number; refunds: number; share: number }>();

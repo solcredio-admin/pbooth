@@ -13,6 +13,9 @@ export interface StationSettings { id: string; name: string; code: string; enabl
 export interface StationJob { id: string; attempt: number; status: "CLAIMED" | "PRINTING"; copies: number; strip: boolean; backup: boolean; sha256: string; url: string }
 export type Enrolled = { token: string } & ({ localSecret: string; booth: { id: string; name: string; code: string } } | { station: { id: string; name: string; code: string } });
 
+/** An order from the admin; asked again at every check-in until it's answered. */
+export interface Command { id: string; action: "RESTART_AGENT" | "UPDATE_AGENT" | (string & {}) }
+
 export class CloudError extends Error {
   constructor(readonly status: number, readonly code: string | undefined, message: string) { super(message); }
 }
@@ -36,15 +39,16 @@ export class Cloud {
     return this.call<Enrolled>("POST", "/devices/enroll", body);
   }
   heartbeat(body: unknown) {
-    return this.call<{ configVersion: string; heartbeatIntervalSeconds: number }>("POST", "/devices/heartbeat", body);
+    return this.call<{ configVersion: string; heartbeatIntervalSeconds: number; commands?: Command[] }>("POST", "/devices/heartbeat", body);
   }
   config() { return this.call<DeviceConfig>("GET", "/devices/config"); }
-  poll(body: unknown) { return this.call<{ station: StationSettings; jobs: StationJob[] }>("POST", "/station/poll", body); }
+  poll(body: unknown) { return this.call<{ station: StationSettings; jobs: StationJob[]; commands?: Command[] }>("POST", "/station/poll", body); }
   report(id: string, body: { attempt: number; status: string; error: string | null; safe: boolean }) { return this.call("POST", `/station/jobs/${id}`, body); }
   async download(url: string) {
     const res = await fetch(url, { signal: AbortSignal.timeout(60_000) }); // a signed link: never sent our token
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return Buffer.from(await res.arrayBuffer());
   }
+  done(id: string, error: string | null, as: "devices" | "station") { return this.call("POST", `/${as}/commands/${id}`, { error: error?.slice(0, 300) ?? null }); }
   ack(version: string) { return this.call("POST", "/devices/config/ack", { version }); }
 }

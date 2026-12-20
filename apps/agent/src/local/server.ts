@@ -21,6 +21,7 @@ export interface LocalDeps {
   photosDir: string;
   version: string;
   simulated: boolean;
+  onGuest?: () => void; // the kiosk has a guest in front of it
 }
 
 const TOKEN_MS = 12 * 3600_000;
@@ -70,6 +71,7 @@ export function startLocalServer(d: LocalDeps): Promise<Server> {
         const body = JSON.parse((await readBody(req, 10_000)).toString("utf8") || "{}");
         if (!verifyTicket(body.ticket, id.boothId, id.localSecret)) return send(401, { error: { code: "BAD_TICKET", message: "Pairing ticket is invalid or expired" } });
         const token = randomBytes(32).toString("base64url");
+        for (const [k, exp] of tokens) if (exp < now) tokens.delete(k);
         tokens.set(token, now + TOKEN_MS);
         return send(200, { token, expiresAt: new Date(now + TOKEN_MS).toISOString(), boothCode: id.boothCode });
       }
@@ -80,6 +82,7 @@ export function startLocalServer(d: LocalDeps): Promise<Server> {
       if (!valid(token)) return send(401, { error: { code: "UNPAIRED", message: "Pair the kiosk with the agent first" } });
 
       if (req.method === "GET" && url.pathname === "/status") {
+        if (url.searchParams.has("guest")) d.onGuest?.();
         const cam = d.camera();
         const printer = d.printer();
         const ps = d.printSettings();
@@ -100,6 +103,7 @@ export function startLocalServer(d: LocalDeps): Promise<Server> {
           return send(409, { error: { code: "NO_CAMERA", message: cam?.getStatus().error ?? "No camera connected" } });
         }
         const t0 = Date.now();
+        d.onGuest?.();
         const shot = await cam.capture(d.photosDir).catch((e: Error) => {
           console.log(`${new Date().toISOString()} capture failed after ${Date.now() - t0} ms: ${e.message}`);
           throw e;

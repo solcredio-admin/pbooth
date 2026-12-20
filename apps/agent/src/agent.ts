@@ -1,7 +1,7 @@
 import { statfs, readFile } from "node:fs/promises";
 import { hostname, platform, release } from "node:os";
 import { join } from "node:path";
-import { Cloud, CloudError, type DeviceConfig } from "./cloud.js";
+import { Cloud, CloudError, type Command, type DeviceConfig } from "./cloud.js";
 import type { Store } from "./store.js";
 import { GPhoto2Camera } from "./camera/gphoto2.js";
 import { SimulatedCamera, UnsupportedCamera } from "./camera/simulated.js";
@@ -14,9 +14,15 @@ import { PrintQueue } from "./printer/queue.js";
 import { Station } from "./station.js";
 import { startLocalServer } from "./local/server.js";
 import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { prepareUpdate, readVersion, RESTART, writeVersion } from "./supervisor.js";
+import { AGENT_VERSION } from "./version.js";
 
-export const AGENT_VERSION = "0.5.1";
+export { AGENT_VERSION };
 const STATION_POLL_MS = 2000;
+const GUEST_MS = 15_000; // the kiosk says every 5 s that a guest is there
+const BUSY_MS = 5 * 60_000; // how long a restart waits for guests and the printer
 export const DEFAULT_PORT = 47800;
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
 
@@ -79,6 +85,54 @@ export async function runAgent(store: Store, dir: string, port: number) {
   const queue = new PrintQueue(store, () => printer, join(dir, "prints"), () => beatNow());
   queue.start();
 
+  // ---------- orders from the admin: restart, update ----------
+  const started = readVersion(dir);
+  const root = dirname(dirname(fileURLToPath(import.meta.url)));
+  const handled = new Set([started.commandId]);
+  let obeying = false, guestAt = 0;
+  const settled = new Set<string>();
+  /** First check-in since the start: this version works. Also answers the order that started it. */
+  const checkedIn = async (c: Cloud, as: "devices" | "station") => {
+    if (settled.has(as)) return;
+    process.send?.("checked-in");
+    if (started.commandId) {
+      await c.done(started.commandId, started.error, as).catch((e) => {
+        // a server that doesn't take the answer (an older one, say) mustn't keep the booth from its config
+        if (!(e instanceof CloudError) || e.status < 400 || e.status >= 500 || e.status === 401 || e.status === 429) throw e;
+      });
+      writeVersion(dir, { ...readVersion(dir), commandId: null, error: null });
+    }
+    settled.add(as);
+  };
+  /** Not while a guest is at the booth or a print is being handed over. */
+  const quiet = async () => {
+    for (const until = Date.now() + BUSY_MS; Date.now() < until;) {
+      if (Date.now() - guestAt > GUEST_MS && !store.jobsWith("submitting").length) return;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    throw new Error("The booth stayed busy for 5 minutes. Try again when it's quieter");
+  };
+  const obey = async (commands: Command[] | undefined, c: Cloud, as: "devices" | "station") => {
+    const next = commands?.find((x) => !handled.has(x.id));
+    if (!next || obeying) return;
+    obeying = true;
+    try {
+      log(`order from the admin: ${next.action}`);
+      // an update is answered by the version that comes up: the new one, or this one again
+      if (next.action === "UPDATE_AGENT") log(`version ${await prepareUpdate(server, dir, root, AGENT_VERSION, next.id, quiet)} is ready`);
+      else if (next.action !== "RESTART_AGENT") throw new Error("This agent doesn't know that order");
+      else {
+        await quiet();
+        if (!(await c.done(next.id, null, as).then(() => true, () => false))) return; // asked again at the next check-in
+      }
+      process.exit(RESTART);
+    } catch (e) {
+      log(`${next.action}: ${(e as Error).message}`);
+      handled.add(next.id);
+      await c.done(next.id, (e as Error).message, as).catch(() => undefined);
+    } finally { obeying = false; }
+  };
+
   async function applyConfig(c: DeviceConfig) {
     const wantDslr = c.camera.provider === "gphoto2";
     if (!wantDslr) { await camera?.disconnect(); camera = null; }
@@ -120,6 +174,8 @@ export async function runAgent(store: Store, dir: string, port: number) {
       printers: printers.map((p) => ({ name: p.name, isDefault: p.isDefault })),
       printJobs: summary,
     });
+    await checkedIn(cloud, "devices");
+    void obey(r.commands, cloud, "devices");
     if (r.configVersion !== applied) {
       const c = await cloud.config();
       await applyConfig(c);
@@ -145,12 +201,15 @@ export async function runAgent(store: Store, dir: string, port: number) {
   };
   const about = { agentVersion: AGENT_VERSION, os: osName(), hostname: hostname() };
   const runStation = async (token: string) => {
-    const station = new Station(store, queue, new Cloud(server, token), printerState, about);
+    const mine = new Cloud(server, token);
+    const station = new Station(store, queue, mine, printerState, about);
     let name = "", problem = "";
     for (;;) {
       let moved = false;
       try {
         moved = await station.tick();
+        await checkedIn(mine, "station");
+        void obey(station.commands, mine, "station");
         if (!name) log(`print station ${(name = station.settings!.name)} (${station.settings!.code})`);
         problem = "";
       } catch (e) {
@@ -173,7 +232,7 @@ export async function runAgent(store: Store, dir: string, port: number) {
     port, version: AGENT_VERSION, simulated: sim, photosDir: join(dir, "photos"),
     allowedOrigins: () => [server, ...(process.env.PBOOTH_AGENT_EXTRA_ORIGINS?.split(",").map((s) => s.trim()).filter(Boolean) ?? [])],
     identity: () => ({ boothId: id.boothId, boothCode: id.boothCode, localSecret: id.localSecret }),
-    camera: () => camera, printer: () => printer, queue,
+    camera: () => camera, printer: () => printer, queue, onGuest: () => { guestAt = Date.now(); },
     getJob: (jid) => store.job(jid), queueSummary: () => store.summary(),
     printSettings: () => ({ enabled: !!config?.printer.enabled, printerName: config?.printer.printerName ?? null, paperSize: config?.printer.paperSize ?? "4x6", orientation: config?.printer.orientation ?? "portrait" }),
   });

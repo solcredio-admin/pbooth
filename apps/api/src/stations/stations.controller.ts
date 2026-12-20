@@ -5,6 +5,7 @@ import { Allow } from "../auth/roles.js";
 import { Public } from "../auth/public.decorator.js";
 import type { Req as Request } from "../common/request.js";
 import { StationGuard, type StationReq } from "./station.guard.js";
+import { commandDoneSchema, CommandsService, stationCommandSchema, type CommandDone } from "../commands/commands.service.js";
 import { StationsService } from "./stations.service.js";
 import { boothStationsSchema, createStationSchema, moveSchema, pollSchema, reportSchema, reprintSchema, updateStationSchema, type Poll, type Report, type UpdateStation } from "./stations.schemas.js";
 
@@ -16,7 +17,7 @@ const deleteSchema = z.object({ confirmName: z.string().min(1).max(200) });
 @Allow("BOOTHS")
 @Controller("stations")
 export class StationsController {
-  constructor(private readonly stations: StationsService) {}
+  constructor(private readonly stations: StationsService, private readonly commands: CommandsService) {}
 
   @Allow("BOOTHS", "EVENTS", "SALES") // event and sales admins see stations, they don't change them
   @Get()
@@ -46,6 +47,9 @@ export class StationsController {
 
   @Post(":id/enrollment-code") @HttpCode(200)
   code(@Param("id", uuid("station")) id: string, @Req() r: Request) { return this.stations.enrollmentCode(id, actor(r), r.ip); }
+
+  @Post(":id/commands") @HttpCode(200)
+  command(@Param("id", uuid("station")) id: string, @Body({ schema: stationCommandSchema }) body: z.infer<typeof stationCommandSchema>, @Req() r: Request) { return this.commands.toStation(id, body.action, actor(r), r.ip); }
 
   @Post(":id/sign-out") @HttpCode(200)
   signOut(@Param("id", uuid("station")) id: string, @Req() r: Request) { return this.stations.signOut(id, actor(r), r.ip); }
@@ -85,12 +89,17 @@ export class ReprintController {
 @UseGuards(StationGuard)
 @Controller("station")
 export class StationAgentController {
-  constructor(private readonly stations: StationsService) {}
+  constructor(private readonly stations: StationsService, private readonly commands: CommandsService) {}
 
   // its own allowance: several stations at one venue share an address and ask every 2 seconds
   @Post("poll") @HttpCode(200)
   @RouteConfig({ rateLimit: { max: 900, timeWindow: "1 minute" } })
-  poll(@Body({ schema: pollSchema }) body: Poll, @Req() r: StationReq) { return this.stations.poll(r.station!.id, body); }
+  async poll(@Body({ schema: pollSchema }) body: Poll, @Req() r: StationReq) {
+    return { ...(await this.stations.poll(r.station!.id, body)), commands: await this.commands.pending({ stationId: r.station!.id }, "agent") };
+  }
+
+  @Post("commands/:id") @HttpCode(200)
+  commandDone(@Param("id", uuid("command")) id: string, @Body({ schema: commandDoneSchema }) body: CommandDone, @Req() r: StationReq) { return this.commands.done({ stationId: r.station!.id }, id, body); }
 
   @Post("jobs/:id") @HttpCode(200)
   report(@Param("id", uuid("print")) id: string, @Body({ schema: reportSchema }) body: Report, @Req() r: StationReq) { return this.stations.report(r.station!.id, id, body); }

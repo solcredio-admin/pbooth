@@ -12,7 +12,7 @@ const querySchema = z.object({
   guests: z.enum(["1", "0"]).optional().transform((v) => v === "1"),
 });
 
-// Owner only (no @Allow). Read-only: nothing in the app edits or deletes entries.
+// Owner and super admin (no @Allow). Read-only: nothing in the app edits or deletes entries.
 @Controller("audit")
 export class AuditController {
   constructor(private readonly audit: AuditService) {}

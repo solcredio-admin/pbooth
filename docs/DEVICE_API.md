@@ -94,3 +94,18 @@ POST /station/jobs/:id   { "attempt": 1, "status": "PRINTING|DONE|FAILED", "erro
   times). Without `safe`, it waits for staff.
 - A higher `attempt` is a new permission to print; the same one never is.
 - `401 STATION_UNAUTHORIZED`: signed out or deleted.
+
+## 5. Orders from the admin (agent 0.6.0 and later)
+
+Heartbeat and poll answers carry `"commands": [{ "id", "action": "RESTART_AGENT|UPDATE_AGENT" }]`: the same order again
+at every check-in until it's answered, and never more than 2 minutes after it was sent.
+
+```
+POST /devices/commands/:id   { "error": null }      (a station's token: POST /station/commands/:id)
+→ 200 { "ok": true }
+```
+
+- Answer a restart **before** restarting, or it comes again. `error` says why something didn't work (shown in the admin).
+- `GET /agent.json` (no `/api/v1`) → `{ "version", "sha256" }` of `/agent.tgz`, this server's agent. Check the hash
+  before unpacking. An update is answered by the version that comes up afterwards.
+- A kiosk gets `RELOAD_KIOSK` the same way, in its own heartbeat, and answers at `/kiosk/commands/:id`.

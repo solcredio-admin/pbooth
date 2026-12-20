@@ -12,6 +12,7 @@ const VERB: Record<string, string> = {
   login: "signed in", logout: "signed out", "login.failed": "failed to sign in", "password.changed": "changed their password", "password.failed": "entered a wrong password",
   revoke: "revoked", "sign-out": "signed out the computer of", enroll: "connected", "enrollment-code": "made a connection code for", "kiosk-code": "made a kiosk code for",
   "kiosk-unpair": "unpaired the kiosk of", stations: "changed the stations of", "booth.assign": "booked a booth on", "booth.unassign": "took a booth off", cashiers: "changed the cashiers of", kioskAdmins: "changed the kiosk admins of", "staffPin.set": "set the staff PIN of", "staffPin.remove": "removed the staff PIN of",
+  pause: "paused", resume: "resumed", "command.reload_kiosk": "reloaded the kiosk of", "command.restart_agent": "restarted the agent of", "command.update_agent": "updated the agent of", drill: "tested restoring", "drill.failed": "couldn't restore",
   "frame.upload": "uploaded a frame to", "frame.remove": "removed a frame from", retry: "printed again", move: "moved a print", reprint: "reprinted a photo",
 };
 function sentence(e: Entry) {

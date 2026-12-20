@@ -11,6 +11,7 @@ import { kioskHeartbeatSchema, pairSchema, type KioskHeartbeat, type Pair } from
 import { SelfServiceService } from "../selfservice/selfservice.service.js";
 import { StationsService } from "../stations/stations.service.js";
 import { printSchema, type PrintRequest } from "../stations/stations.schemas.js";
+import { commandDoneSchema, CommandsService, type CommandDone } from "../commands/commands.service.js";
 import { RefundsService } from "../selfservice/refunds.service.js";
 const helpSchema = z.object({ reason: z.enum(["NO_SESSION", "NO_PRINT", "OTHER"]), reference: z.string().trim().min(4).max(20).optional(), paymentId: z.string().uuid().optional() });
 const pinSchema = z.object({ pin: z.string().regex(/^\d{4,8}$/) });
@@ -21,7 +22,7 @@ const redeemSchema = z.object({ code: z.string().trim().min(4).max(20) });
 @Public()
 @Controller("kiosk")
 export class KioskController {
-  constructor(private readonly kiosk: KioskService, private readonly ss: SelfServiceService, private readonly refunds: RefundsService, private readonly stations: StationsService, @Inject(CONFIG) private readonly cfg: Config) {}
+  constructor(private readonly kiosk: KioskService, private readonly ss: SelfServiceService, private readonly refunds: RefundsService, private readonly stations: StationsService, private readonly commands: CommandsService, @Inject(CONFIG) private readonly cfg: Config) {}
 
   @Post("pair") @HttpCode(200)
   @RouteConfig({ rateLimit: { max: 10, timeWindow: "15 minutes" } })
@@ -99,7 +100,11 @@ export class KioskController {
 
   @UseGuards(KioskGuard)
   @Post("heartbeat") @HttpCode(200)
-  heartbeat(@Body({ schema: kioskHeartbeatSchema }) body: KioskHeartbeat, @Req() r: KioskReq) {
-    return this.kiosk.heartbeat(r.kiosk!.id, r.kiosk!.boothId, body, r.headers["user-agent"]?.slice(0, 300));
+  async heartbeat(@Body({ schema: kioskHeartbeatSchema }) body: KioskHeartbeat, @Req() r: KioskReq) {
+    return { ...(await this.kiosk.heartbeat(r.kiosk!.id, r.kiosk!.boothId, body, r.headers["user-agent"]?.slice(0, 300))), commands: await this.commands.pending({ boothId: r.kiosk!.boothId }, "kiosk") };
   }
+
+  @UseGuards(KioskGuard)
+  @Post("commands/:id") @HttpCode(200)
+  commandDone(@Param("id", { schema: z.string().uuid() }) id: string, @Body({ schema: commandDoneSchema }) body: CommandDone, @Req() r: KioskReq) { return this.commands.done({ boothId: r.kiosk!.boothId }, id, body); }
 }

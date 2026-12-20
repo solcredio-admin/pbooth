@@ -98,7 +98,7 @@ export function EventGallery({ event, data, origin }: { event: EventDto; data: E
                   const design = s.photos.find((p) => p.kind === "DESIGN") ?? s.photos[0];
                   const shots = s.photos.filter((p) => p !== design);
                   const thumb = (p: typeof design, big: boolean) => p.thumbUrl
-                    ? <img src={p.thumbUrl} alt={p.kind === "DESIGN" ? "Design" : `Photo ${p.index}`} loading="lazy" />
+                    ? <img src={p.thumbUrl} alt={p.kind === "DESIGN" ? "Design" : p.kind === "BOOMERANG" ? "Boomerang" : `Photo ${p.index}`} loading="lazy" />
                     : <span className={`thumb-status s-${p.status}${big ? " big" : ""}`} title={p.error ?? undefined}>{p.status.toLowerCase()}</span>;
                   const when = time(s.startedAt, event.timeZone);
                   return (

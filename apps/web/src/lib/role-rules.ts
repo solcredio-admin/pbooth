@@ -6,8 +6,8 @@ export interface Me { id: string; username: string; role: Role }
 
 export const ROLE_LABEL: Record<Role, string> = { OWNER: "Owner", SUPER_ADMIN: "Super admin", EVENTS: "Event admin", BOOTHS: "Hardware admin", SALES: "Sales admin", KIOSK: "Kiosk admin", CASHIER: "Cashier" };
 export const ROLE_HELP: Record<Role, string> = {
-  OWNER: "Everything, including users and their roles",
-  SUPER_ADMIN: "Everything except users and roles",
+  OWNER: "Everything, including users, roles and database backups",
+  SUPER_ADMIN: "Everything except users, roles and database backups",
   EVENTS: "Events, their vouchers and galleries; sees booths and stations",
   BOOTHS: "Booths and stations, and opening kiosks; sees events",
   SALES: "Sees sales, refunds, events, booths and stations; changes nothing",

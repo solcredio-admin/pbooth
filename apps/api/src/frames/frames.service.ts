@@ -23,6 +23,7 @@ export class FramesService {
     if (!(await this.db.event.count({ where: { id: eventId } }))) throw notFound("Event");
     const meta = await sharp(file).metadata().catch(() => null);
     if (meta?.format !== "png" || !meta.width || !meta.height) throw new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, "NOT_PNG", "The frame must be a PNG");
+    if (meta.width > 12000 || meta.height > 12000) throw new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, "TOO_LARGE", "The frame dimensions are too large");
     if (!meta.hasAlpha) throw new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, "NO_WINDOWS", "The frame has no see-through areas, so it would cover the photos. Save it as a PNG with transparency");
     // the same shape as the page; any size of it is scaled to print size
     if (Math.abs(meta.width / meta.height - size.width / size.height) > 0.01) {

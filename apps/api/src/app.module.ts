@@ -31,6 +31,7 @@ import { GalleriesController } from "./galleries/galleries.controller.js";
 import { BackupsController } from "./backups/backups.controller.js";
 import { BoothStationsController, ReprintController, StationAgentController, StationsController } from "./stations/stations.controller.js";
 import { StationsService } from "./stations/stations.service.js";
+import { CommandsService } from "./commands/commands.service.js";
 import { StationGuard } from "./stations/station.guard.js";
 import { EventFramesController, FramesController } from "./frames/frames.controller.js";
 import { FramesService } from "./frames/frames.service.js";
@@ -59,7 +60,7 @@ export class AppModule {
       controllers: [HealthController, AuthController, EventsController, BoothsController, EventBoothsController, DevicesController, KioskController, SessionsController, PhotosController, EventPhotosController, StorageController, GalleriesController, BackupsController, UsersController, SelfServiceController, PaymentsController, RefundsController, TransactionsController, AlertsController, StationsController, BoothStationsController, ReprintController, StationAgentController, EventFramesController, FramesController, AuditController],
       providers: [
         { provide: CONFIG, useValue: cfg },
-        PrismaService, AuditService, AuthService, EventsService, BoothsService, DevicesService, DeviceGuard, RealtimeGateway, KioskService, KioskGuard, SessionsService, StorageService, PhotosService, BoothAuthGuard, GalleriesService, BackupsService, UsersService, SelfServiceService, PaymongoService, RefundsService, TransactionsService, TelegramService, AlertsService, StationsService, StationGuard, FramesService,
+        PrismaService, AuditService, AuthService, EventsService, BoothsService, DevicesService, DeviceGuard, RealtimeGateway, KioskService, KioskGuard, SessionsService, StorageService, PhotosService, BoothAuthGuard, GalleriesService, BackupsService, UsersService, SelfServiceService, PaymongoService, RefundsService, TransactionsService, TelegramService, AlertsService, StationsService, StationGuard, FramesService, CommandsService,
         { provide: APP_GUARD, useClass: AuthGuard },
         { provide: APP_FILTER, useClass: ErrorFilter },
       ],

@@ -157,15 +157,17 @@ model EventConfig {
   galleryRetentionDays   Int      @default(30)
   // Upload each individual shot too, or only the finished design (saves storage).
   saveOriginals          Boolean  @default(false)
+  // A short back-and-forth GIF of one shot, next to the photo in the guest's gallery. Never printed.
+  boomerang              Boolean  @default(false)
   createdAt              DateTime @default(now()) @db.Timestamptz(3)
   updatedAt              DateTime @updatedAt @db.Timestamptz(3)
 }
 
 model AuditLog {
-  id         String   @id @default(uuid()) @db.Uuid
-  at         DateTime @default(now()) @db.Timestamptz(3)
-  actor      String // "admin:<id>", "anonymous", "device:<id>", "booth:<id>", "station:<id>", "system", "cli"
-  actorName  String? // the account's username and role when it happened: still reads right if it's renamed or deleted
+  id        String   @id @default(uuid()) @db.Uuid
+  at        DateTime @default(now()) @db.Timestamptz(3)
+  actor     String // "admin:<id>", "anonymous", "device:<id>", "booth:<id>", "station:<id>", "system", "cli"
+  actorName String? // the account's username and role when it happened: still reads right if it's renamed or deleted
 
   action     String // e.g. "auth.login.failed", "event.activate"
   entityType String?
@@ -194,30 +196,33 @@ enum PrintMode {
 
 // A physical booth. Reused across events; never confused with an event.
 model Booth {
-  id                  String       @id @default(uuid()) @db.Uuid
+  id                  String         @id @default(uuid()) @db.Uuid
   name                String
-  code                String       @unique // "PB-7K3M": human-friendly, used in the kiosk URL later
+  code                String         @unique // "PB-7K3M": human-friendly, used in the kiosk URL later
   notes               String?
-  state               BoothState   @default(UNREGISTERED)
+  state               BoothState     @default(UNREGISTERED)
   camera              Json // validated by booths.schemas.ts cameraSchema
   printer             Json // unused since stations (phase 11.1): kept so the previous release can still run
   // One-time enrollment code, stored as SHA-256 only; cleared once used.
-  enrollmentCodeHash  String?      @unique
-  enrollmentExpiresAt DateTime?    @db.Timestamptz(3)
+  enrollmentCodeHash  String?        @unique
+  enrollmentExpiresAt DateTime?      @db.Timestamptz(3)
   // One-time code that pairs the booth's kiosk browser (separate from the agent's enrollment).
-  kioskCodeHash       String?      @unique
-  kioskCodeExpiresAt  DateTime?    @db.Timestamptz(3)
-  createdAt           DateTime     @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime     @updatedAt @db.Timestamptz(3)
+  kioskCodeHash       String?        @unique
+  kioskCodeExpiresAt  DateTime?      @db.Timestamptz(3)
+  createdAt           DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime       @updatedAt @db.Timestamptz(3)
   // argon2 of the PIN that opens the kiosk's hidden staff menu; null = no staff menu
   staffPinHash        String?
   printMode           PrintMode      @default(FIXED)
+  paused              Boolean        @default(false) // the kiosk shows "Be right back" between guests
   device              Device?
   kiosk               Kiosk?
   events              EventBooth[]
   sessions            Session[]
   stations            BoothStation[]
   printJobs           PrintJob[]
+  commands            Command[]
+  vouchers            Voucher[]
 }
 
 // The browser that runs the booth's guest screen. It holds an HttpOnly cookie (never readable by
@@ -303,6 +308,7 @@ model EventBooth {
 
 enum PhotoKind {
   ORIGINAL // a single shot, as captured
+  BOOMERANG // uploaded as one JPEG of stacked frames; previewKey is the GIF made from it
   DESIGN // the shots inside the event template (what's printed)
 }
 
@@ -409,12 +415,17 @@ model Voucher {
   complimentary Boolean     @default(false) // a replacement for a paid session that failed: counts as ₱0
   expiresAt     DateTime?   @db.Timestamptz(3)
   voidedAt      DateTime?   @db.Timestamptz(3)
+  // Bound to one booth, which can take it without internet (it checks offlineHash). Works nowhere else.
+  boothId       String?     @db.Uuid
+  booth         Booth?      @relation(fields: [boothId], references: [id], onDelete: SetNull)
+  offlineHash   String?
   createdById   String?     @db.Uuid
   createdBy     Admin?      @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt     DateTime    @default(now()) @db.Timestamptz(3)
   payments      Payment[]
 
   @@index([eventId, createdAt])
+  @@index([boothId])
 }
 
 enum PaymentMethod {
@@ -546,6 +557,7 @@ model Station {
   createdAt           DateTime       @default(now()) @db.Timestamptz(3)
   booths              BoothStation[]
   jobs                PrintJob[]
+  commands            Command[]
 }
 
 // "This booth's prints may go to this station", tried in position order.
@@ -614,4 +626,29 @@ model EventFrame {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@unique([eventId, layout, shots])
+}
+
+enum CommandAction {
+  RELOAD_KIOSK
+  RESTART_AGENT
+  UPDATE_AGENT
+}
+
+// An order from the admin to a booth's kiosk or agent, or to a station's agent. Handed out only until
+// expiresAt, so a booth back from an outage doesn't obey old orders.
+model Command {
+  id          String        @id @default(uuid()) @db.Uuid
+  boothId     String?       @db.Uuid
+  booth       Booth?        @relation(fields: [boothId], references: [id], onDelete: Cascade)
+  stationId   String?       @db.Uuid
+  station     Station?      @relation(fields: [stationId], references: [id], onDelete: Cascade)
+  action      CommandAction
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  expiresAt   DateTime      @db.Timestamptz(3)
+  deliveredAt DateTime?     @db.Timestamptz(3)
+  doneAt      DateTime?     @db.Timestamptz(3)
+  error       String?
+
+  @@index([boothId, createdAt])
+  @@index([stationId, createdAt])
 }

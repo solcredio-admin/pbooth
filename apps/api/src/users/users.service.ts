@@ -41,7 +41,7 @@ export class UsersService {
     if (!user) throw notFound("User");
     const self = id === by.id;
     if (self && (body.disabled || (body.role && body.role !== "OWNER"))) {
-      throw new ApiError(HttpStatus.CONFLICT, "SELF_LOCKOUT", "You can't disable your own account or take away your own super admin role");
+      throw new ApiError(HttpStatus.CONFLICT, "SELF_LOCKOUT", "You can't disable your own account or take away your own owner role");
     }
     const losesOwner = user.role === "OWNER" && !user.disabled && (body.disabled || (body.role && body.role !== "OWNER"));
     if (losesOwner) await this.keepAnOwner(id);
@@ -77,6 +77,6 @@ export class UsersService {
   /** There must always be another active OWNER, or nobody could manage the install. */
   private async keepAnOwner(exceptId: string) {
     const others = await this.db.admin.count({ where: { role: "OWNER", disabled: false, id: { not: exceptId } } });
-    if (others === 0) throw new ApiError(HttpStatus.CONFLICT, "LAST_OWNER", "Keep at least one active super admin");
+    if (others === 0) throw new ApiError(HttpStatus.CONFLICT, "LAST_OWNER", "Keep at least one active owner");
   }
 }

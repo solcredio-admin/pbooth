@@ -16,13 +16,13 @@ const TAB_OF: Record<string, Tab> = {
   name: "event", organizerName: "event", contactPhone: "event", contactEmail: "event", venueName: "event", venueAddress: "event", date: "event", startTime: "event", endTime: "event", timeZone: "event",
   welcomeTitle: "guest", welcomeMessage: "guest", primaryColor: "guest", accentColor: "guest", countdownSeconds: "guest", shotsPerSession: "guest", captureIntervalSeconds: "guest", previewSeconds: "guest",
   layout: "design", pattern: "design", frameStyle: "design", photoStyle: "design", fontStyle: "design", footerText: "design", showDate: "design", logo: "design", logoPosition: "design", logoSize: "design",
-  printEnabled: "prints", printCopies: "prints", galleryEnabled: "prints", galleryRetentionDays: "prints", saveOriginals: "prints",
+  printEnabled: "prints", printCopies: "prints", galleryEnabled: "prints", galleryRetentionDays: "prints", saveOriginals: "prints", boomerang: "prints",
   kind: "event", priceCentavos: "selfservice", freeSessions: "selfservice", acceptVouchers: "selfservice", acceptQr: "selfservice", alertFrom: "selfservice", alertTo: "selfservice", partnerName: "selfservice", partnerSharePercent: "selfservice",
 };
 
 const DEFAULTS: EventConfig = {
   welcomeTitle: "Strike a pose", welcomeMessage: "Tap anywhere to start", primaryColor: "#0b0c0a", accentColor: "#c6f36b",
-  countdownSeconds: 3, shotsPerSession: 3, captureIntervalSeconds: 3, previewSeconds: 3, layout: "landscape", pattern: "none", frameStyle: "line", photoStyle: "rounded", fontStyle: "serif", footerText: "", showDate: true, logo: null, logoPosition: "center", logoSize: 30, printEnabled: false, printCopies: 1, galleryEnabled: true, galleryRetentionDays: 30, saveOriginals: false,
+  countdownSeconds: 3, shotsPerSession: 3, captureIntervalSeconds: 3, previewSeconds: 3, layout: "landscape", pattern: "none", frameStyle: "line", photoStyle: "rounded", fontStyle: "serif", footerText: "", showDate: true, logo: null, logoPosition: "center", logoSize: 30, printEnabled: false, printCopies: 1, galleryEnabled: true, galleryRetentionDays: 30, saveOriginals: false, boomerang: false,
 };
 
 function Field({ name, label, error, hint, wide, children }: { name: string; label: string; error?: string; hint?: string; wide?: boolean; children: ReactNode }) {
@@ -111,6 +111,7 @@ export function EventForm({ event, canEdit = true, lockMoney = false }: { event?
         printEnabled: f.get("printEnabled") === "on", printCopies: num("printCopies"),
         galleryEnabled: f.get("galleryEnabled") === "on", galleryRetentionDays: num("galleryRetentionDays"),
         saveOriginals: f.get("saveOriginals") === "on",
+        boomerang: f.get("boomerang") === "on",
       },
       ...(lockMoney ? {} : {
         kind: str("kind") || "MANAGED",
@@ -306,6 +307,7 @@ export function EventForm({ event, canEdit = true, lockMoney = false }: { event?
             <input {...attrs("galleryRetentionDays")} type="number" min={1} max={365} defaultValue={cfg.galleryRetentionDays} />
           </Field>
           <label className="check wide"><input type="checkbox" name="saveOriginals" defaultChecked={cfg.saveOriginals} /><span>Also save each individual photo (not just the finished design). Uses more storage; lets guests and you download every shot separately.</span></label>
+          <label className="check wide"><input type="checkbox" name="boomerang" defaultChecked={cfg.boomerang} /><span>Add a boomerang: a short back-and-forth GIF of the liveliest shot, next to the photo in the guest&apos;s gallery. Never printed. Needs the QR gallery and a countdown of 2 seconds or more; about 1 to 3 MB each.</span></label>
           <p className="hint wide cap">These settings are saved with the event and used by the kiosk once booths are connected.</p>
         </div>
       </fieldset>

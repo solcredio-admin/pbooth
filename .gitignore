@@ -11,6 +11,9 @@ test-results/
 .DS_Store
 .sim-booth*.json
 *.tsbuildinfo
+graphify-out/
 
 # built into the image (Dockerfile)
 apps/web/public/agent.zip
+apps/web/public/agent.tgz
+apps/web/public/agent.json

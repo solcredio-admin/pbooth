@@ -36,7 +36,7 @@ services:
     ports:
       - "${PBOOTH_BIND:-127.0.0.1}:${PBOOTH_PORT:-3000}:3000"
     networks: [internal]
-    mem_limit: 768m
+    mem_limit: 1g
     cpus: 1.5
     logging: { driver: json-file, options: { max-size: "10m", max-file: "5" } }
 

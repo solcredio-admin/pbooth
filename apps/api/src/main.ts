@@ -35,14 +35,20 @@ async function bootstrap() {
   await app.register(cookie);
   await app.register(rateLimit, { max: 300, timeWindow: "1 minute" });
 
-  // CSRF: a browser always sends Origin on POST/PATCH/DELETE. If it isn't our own site, refuse.
-  // (Non-browser clients can't carry the admin's cookie, so they're not a CSRF risk.)
+  // CSRF & content-type guard:
+  // 1. A browser always sends Origin on POST/PATCH/DELETE. If it isn't our own site, refuse.
+  // 2. The 12 MB image/png parser is only for event frame uploads; refuse image/png everywhere else before buffering.
+  const FRAME_UPLOAD_PATH = /^\/api\/v1\/events\/[0-9a-f-]{36}\/frames\/(landscape|strip|grid)\/[1-4]$/i;
   app.getHttpAdapter().getInstance().addHook("onRequest", async (req, reply) => {
     if (SAFE_METHODS.has(req.method)) return;
     const origin = req.headers.origin;
     const site = req.headers["sec-fetch-site"];
     if (origin ? origin !== cfg.APP_ORIGIN : site !== undefined && site !== "same-origin") {
-      reply.code(403).send({ error: { code: "BAD_ORIGIN", message: "Request blocked: unexpected origin" } });
+      return reply.code(403).send({ error: { code: "BAD_ORIGIN", message: "Request blocked: unexpected origin" } });
+    }
+    const ct = req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+    if (ct === "image/png" && !(req.method === "PUT" && FRAME_UPLOAD_PATH.test(req.url.split("?")[0]))) {
+      return reply.code(415).send({ error: { code: "UNSUPPORTED_MEDIA_TYPE", message: "PNG uploads are only accepted on frame routes" } });
     }
   });
 

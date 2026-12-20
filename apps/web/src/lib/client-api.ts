@@ -21,7 +21,10 @@ export async function send<T>(method: string, path: string, body?: unknown): Pro
     location.replace("/login");
   }
   const text = await res.text();
-  const json = text ? JSON.parse(text) : null;
+  let json: unknown = null;
+  if (text) {
+    try { json = JSON.parse(text); } catch { json = null; }
+  }
   if (res.ok) return { ok: true, data: json as T };
   const err = (json as ApiErrorBody | null)?.error;
   const fields: Record<string, string> = {};

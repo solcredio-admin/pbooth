@@ -7,6 +7,7 @@ export const pairSchema = z.object({
 
 export const kioskHeartbeatSchema = z.object({
   lastError: z.string().max(500).nullable().optional(),
+  screen: z.string().max(20).optional(), // the screen's name, never a picture
   camera: z.object({
     status: z.enum(["connected", "disconnected", "error", "unsupported", "permission-denied"]),
     name: z.string().max(160).optional(),

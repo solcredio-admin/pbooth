@@ -38,7 +38,7 @@ export class AuthController {
   @HttpCode(204)
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: FastifyReply) {
     await this.auth.logout(req.admin!, req.ip);
-    res.clearCookie(SESSION_COOKIE, { path: "/" });
+    res.clearCookie(SESSION_COOKIE, { path: "/", httpOnly: true, secure: this.cfg.cookieSecure, sameSite: "strict" });
   }
 
   @AnyRole()

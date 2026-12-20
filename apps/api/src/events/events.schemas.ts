@@ -30,6 +30,7 @@ export const configSchema = z.object({
   galleryEnabled: z.boolean(),
   galleryRetentionDays: z.number().int().min(1).max(365),
   saveOriginals: z.boolean(),
+  boomerang: z.boolean(),
 }).partial();
 
 const when = {

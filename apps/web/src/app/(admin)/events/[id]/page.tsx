@@ -106,7 +106,7 @@ export default async function EventPage({ params }: Props) {
                 <dt>Design</dt><dd>{LAYOUT_LABEL[c.layout] ?? c.layout}</dd>
                 <dt>Printing</dt><dd>{c.printEnabled ? `On · ${c.printCopies} cop${c.printCopies === 1 ? "y" : "ies"}` : "Off"}</dd>
                 <dt>Gallery</dt><dd>{c.galleryEnabled ? `QR links · kept ${c.galleryRetentionDays} days` : "Off"}</dd>
-                <dt>Saving</dt><dd>{c.saveOriginals ? "Design + every photo" : "Design only"}</dd>
+                <dt>Saving</dt><dd>{c.saveOriginals ? "Design + every photo" : "Design only"}{c.boomerang ? " + boomerang" : ""}</dd>
                 <dt>Time zone</dt><dd>{e.timeZone}</dd>
               </dl>
             </section>

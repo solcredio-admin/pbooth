@@ -9,12 +9,13 @@ import { hashToken } from "../auth/tokens.js";
 import { type Prisma } from "../generated/prisma/client.js";
 import { cameraSchema, DEFAULT_CAMERA, DEFAULT_PRINTER, type CreateBooth, type UpdateBooth } from "./booths.schemas.js";
 import { newBoothCode, newEnrollmentCode, normalizeEnrollmentCode } from "./codes.js";
-import { boothStatus, isOnline, stationOnline } from "./status.js";
+import { boothStatus, commandDto, isOnline, remoteAgent, stationOnline } from "./status.js";
 import { hashPassword } from "../auth/password.js";
 
 export const boothInclude = {
   device: true,
   kiosk: true,
+  commands: { orderBy: { createdAt: "desc" }, take: 1 },
   stations: { include: { station: { include: { _count: { select: { booths: true } } } } }, orderBy: { position: "asc" } },
   events: { include: { event: { include: { config: true, frames: { select: { id: true, layout: true, shots: true } } } } }, orderBy: { event: { startsAt: "asc" } } },
 } as const satisfies Prisma.BoothInclude;
@@ -24,6 +25,7 @@ const ENROLLMENT_MINUTES = 30;
 const SWEEP_MS = 15_000;
 
 export interface KioskTelemetry {
+  screen?: string;
   camera?: { status: string; name?: string; resolution?: string };
   queue?: { pending: number; failed: number; lastSyncAt: string | null };
   cameras?: { id: string; name: string; provider: string }[];
@@ -71,6 +73,7 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
       stationHere: !!b.device && b.stations.some((x) => x.station.tokenHash === b.device!.tokenHash),
       heartbeatIntervalSeconds: this.cfg.HEARTBEAT_INTERVAL_SECONDS,
       staffMenu: !!b.staffPinHash,
+      paused: b.paused,
       event: live ? {
         id: live.id, name: live.name, timeZone: live.timeZone, startsAt: live.startsAt.toISOString(), endsAt: live.endsAt.toISOString(),
         selfService: live.kind === "SELF_SERVICE" ? { priceCentavos: live.priceCentavos, currency: live.currency, freeSessions: live.freeSessions, vouchers: live.acceptVouchers, qr: live.acceptQr && !!this.cfg.PAYMONGO_SECRET_KEY } : null,
@@ -79,6 +82,7 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
           countdownSeconds: c.countdownSeconds, shotsPerSession: c.shotsPerSession, captureIntervalSeconds: c.captureIntervalSeconds, previewSeconds: c.previewSeconds,
           // a free self-service session is QR only: never printed
           printEnabled: c.printEnabled && !(live.kind === "SELF_SERVICE" && live.freeSessions), printCopies: c.printCopies, galleryEnabled: c.galleryEnabled, saveOriginals: c.saveOriginals,
+          boomerang: c.boomerang && c.galleryEnabled && !(live.kind === "SELF_SERVICE" && live.freeSessions), // no gallery, no GIF
           // self-service prints whole sheets with no date: nobody's there to cut strips, and it runs for months
           template: { layout: live.kind === "SELF_SERVICE" && c.layout === "strip" ? "landscape" : c.layout, footerText: c.footerText || live.name, showDate: c.showDate && live.kind !== "SELF_SERVICE" && !c.logo,
             logo: c.logo ? { src: c.logo, position: c.logoPosition, size: c.logoSize } : null,
@@ -113,10 +117,13 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
       printMode: b.printMode,
       stations: b.stations.map(({ station: s }) => ({ id: s.id, name: s.name, code: s.code, enabled: s.enabled, online: stationOnline(s, now.getTime()), ready: s.enabled && s.ready && stationOnline(s, now.getTime()) })),
       staffMenu: config.staffMenu,
+      paused: b.paused,
+      lastCommand: commandDto(b.commands[0], now.getTime()),
       configVersion: config.version,
       configApplied: !!d && d.appliedConfigVersion === config.version,
       device: d ? {
         hostname: d.hostname, os: d.os, agentVersion: d.agentVersion, identifier: d.identifier, enrolledAt: d.enrolledAt,
+        online: isOnline(d.lastHeartbeatAt, this.cfg.BOOTH_OFFLINE_AFTER_SECONDS, now), remote: remoteAgent(d.agentVersion),
         lastHeartbeatAt: d.lastHeartbeatAt, lastError: d.lastError, appliedConfigVersion: d.appliedConfigVersion,
         telemetry: (d.telemetry ?? {}) as Telemetry,
       } : null,
@@ -194,6 +201,15 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
     await this.audit.record({ actor, action: pin ? "booth.staffPin.set" : "booth.staffPin.remove", entityType: "booth", entityId: id, ip });
     this.push([id]);
     return { staffMenu: !!pin };
+  }
+
+  /** "Be right back" on the kiosk. A setting, not an order: it survives an outage and a reload. */
+  async setPaused(id: string, paused: boolean, actor: string, ip?: string) {
+    await this.row(id);
+    await this.db.booth.update({ where: { id }, data: { paused } });
+    await this.audit.record({ actor, action: paused ? "booth.pause" : "booth.resume", entityType: "booth", entityId: id, ip });
+    this.push([id]);
+    return this.get(id);
   }
 
   /** New one-time code; shown once, stored hashed. Replaces any earlier unused code. */

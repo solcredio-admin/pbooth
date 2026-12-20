@@ -33,18 +33,13 @@ export async function frameShot(blob: Blob, rotation: Rotation, aspect: number):
   }
 }
 
-/**
- * The live preview's current frame, turned and cropped like the photo will be, as an image URL:
- * shown the instant the shutter fires while the full-resolution photo is still on its way.
- * Returns null when the frame can't be read (no frame yet, or a cross-origin DSLR live view).
- */
-export function snapshot(el: HTMLVideoElement | HTMLImageElement, rotation: Rotation, aspect: number, maxWidth = 1280): string | null {
+/** Draws a live preview's current frame into `c`, turned and cropped like the photo will be. False when there's no frame yet. */
+export function drawFrame(c: HTMLCanvasElement, el: HTMLVideoElement | HTMLImageElement, rotation: Rotation, aspect: number, fit: (size: { width: number; height: number }) => number) {
   const w = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth;
   const h = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
-  if (!w || !h) return null;
+  if (!w || !h) return false;
   const size = frameSize(w, h, rotation, aspect);
-  const scale = Math.min(1, maxWidth / size.width);
-  const c = document.createElement("canvas");
+  const scale = Math.min(1, fit(size));
   c.width = Math.round(size.width * scale);
   c.height = Math.round(size.height * scale);
   const g = c.getContext("2d")!;
@@ -52,5 +47,16 @@ export function snapshot(el: HTMLVideoElement | HTMLImageElement, rotation: Rota
   g.rotate((rotation * Math.PI) / 180);
   g.scale(scale, scale);
   g.drawImage(el, -w / 2, -h / 2);
+  return true;
+}
+
+/**
+ * The live preview's current frame as an image URL: shown the instant the shutter fires while the
+ * full-resolution photo is still on its way.
+ * Returns null when the frame can't be read (no frame yet, or a cross-origin DSLR live view).
+ */
+export function snapshot(el: HTMLVideoElement | HTMLImageElement, rotation: Rotation, aspect: number, maxWidth = 1280): string | null {
+  const c = document.createElement("canvas");
+  if (!drawFrame(c, el, rotation, aspect, (s) => maxWidth / s.width)) return null;
   try { return c.toDataURL("image/jpeg", 0.85); } catch { return null; } // a tainted (cross-origin) frame can't be read
 }

@@ -10,6 +10,7 @@ import type { AuthedAdmin } from "../common/request.js";
 import type { EventScope } from "../events/events.service.js";
 import { isTop } from "../auth/roles.js";
 import { startOfDayIn } from "../events/tz.js";
+import { offlineHash } from "./vouchers.js";
 import { PaymongoService } from "./paymongo.service.js";
 
 export const createVouchersSchema = z.object({
@@ -17,11 +18,12 @@ export const createVouchersSchema = z.object({
   count: z.number().int().min(1).max(200).default(1), // one-time codes per batch
   label: z.string().trim().max(60).transform((v) => v || null).nullish(),
   expiresAt: z.string().datetime().nullish(),
+  boothId: z.string().uuid().nullish(), // only this booth takes them, also without internet
 });
 
 const voucherSelect = {
   id: true, kind: true, hint: true, label: true, batch: true, uses: true, expiresAt: true, voidedAt: true, createdAt: true,
-  createdBy: { select: { username: true } },
+  createdBy: { select: { username: true } }, booth: { select: { name: true } },
 } as const;
 
 /**
@@ -45,7 +47,8 @@ export class SelfServiceService {
   async listVouchers(eventId: string, scope?: EventScope) {
     await this.event(eventId, scope);
     const items = await this.db.voucher.findMany({ where: { eventId }, select: voucherSelect, orderBy: { createdAt: "desc" }, take: 500 });
-    return { items };
+    const booths = await this.db.booth.findMany({ where: { events: { some: { eventId } } }, select: { id: true, name: true }, orderBy: { name: "asc" } });
+    return { items, booths };
   }
 
   /**
@@ -57,17 +60,20 @@ export class SelfServiceService {
     if (body.kind === "UNLIMITED" && !isTop(by.role)) {
       throw new ApiError(HttpStatus.FORBIDDEN, "FORBIDDEN", "Only the owner makes unlimited (free session) codes");
     }
+    if (body.boothId && body.kind !== "ONE_TIME") throw new ApiError(HttpStatus.BAD_REQUEST, "ONE_TIME_ONLY", "Only one-time codes can be made for one booth");
+    if (body.boothId && !(await this.db.eventBooth.findFirst({ where: { eventId, boothId: body.boothId } }))) throw new ApiError(HttpStatus.BAD_REQUEST, "BOOTH_NOT_BOOKED", "That booth isn't booked on this event");
     const count = body.kind === "UNLIMITED" ? 1 : body.count;
     const batch = body.kind === "ONE_TIME" ? randomUUID().slice(0, 8) : null;
     const codes = new Set<string>();
     while (codes.size < count) codes.add(newEnrollmentCode());
-    const rows = [...codes].map((code) => ({
+    const rows = await Promise.all([...codes].map(async (code) => ({
       eventId, kind: body.kind, codeHash: hashToken(normalizeEnrollmentCode(code)), hint: code.slice(-4),
       label: body.label ?? (body.kind === "UNLIMITED" ? "Owner" : null), batch, createdById: by.id,
       expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,
-    }));
+      boothId: body.boothId ?? null, offlineHash: body.boothId ? await offlineHash(code, body.boothId, eventId) : null,
+    })));
     await this.db.voucher.createMany({ data: rows });
-    await this.audit.record({ actor: `admin:${by.id}`, action: "voucher.create", entityType: "event", entityId: eventId, ip, metadata: { kind: body.kind, count, batch } });
+    await this.audit.record({ actor: `admin:${by.id}`, action: "voucher.create", entityType: "event", entityId: eventId, ip, metadata: { kind: body.kind, count, batch, ...(body.boothId ? { boothId: body.boothId } : {}) } });
     return { kind: body.kind, batch, label: rows[0].label, expiresAt: body.expiresAt ?? null, codes: [...codes] };
   }
 
@@ -122,21 +128,24 @@ export class SelfServiceService {
     if (!e.acceptVouchers) throw new ApiError(HttpStatus.CONFLICT, "VOUCHERS_OFF", "This booth doesn't take vouchers");
     const v = await this.db.voucher.findUnique({ where: { codeHash: hashToken(normalizeEnrollmentCode(code)) } });
     const bad = () => new ApiError(HttpStatus.BAD_REQUEST, "INVALID_VOUCHER", "That code isn't valid here, or it's already been used");
-    if (!v || v.eventId !== e.id || v.voidedAt || (v.expiresAt && v.expiresAt <= new Date())) {
+    if (!v || v.eventId !== e.id || (v.boothId && v.boothId !== boothId) || v.voidedAt || (v.expiresAt && v.expiresAt <= new Date())) {
       await this.audit.record({ actor: `booth:${boothId}`, action: "voucher.redeem.failed", entityType: "event", entityId: e.id, ip });
       throw bad();
     }
-    if (v.kind === "ONE_TIME") {
-      const { count } = await this.db.voucher.updateMany({ where: { id: v.id, uses: 0, voidedAt: null }, data: { uses: 1 } });
-      if (!count) throw bad(); // someone used it a moment ago
-    } else {
-      await this.db.voucher.update({ where: { id: v.id }, data: { uses: { increment: 1 } } });
-    }
-    const p = await this.db.payment.create({
-      data: {
-        eventId: e.id, boothId, reference: newEnrollmentCode(), method: "VOUCHER", status: "PAID", voucherId: v.id, currency: e.currency, paidAt: new Date(),
-        amountCentavos: v.kind === "ONE_TIME" && !v.complimentary ? e.priceCentavos : 0, // sold at the counter; unlimited and replacement codes are complimentary
-      },
+    // together: a code that's used always has its payment, which a booth that missed this answer looks for (claimOffline)
+    const p = await this.db.$transaction(async (tx) => {
+      if (v.kind === "ONE_TIME") {
+        const { count } = await tx.voucher.updateMany({ where: { id: v.id, uses: 0, voidedAt: null }, data: { uses: 1 } });
+        if (!count) throw bad(); // someone used it a moment ago
+      } else {
+        await tx.voucher.update({ where: { id: v.id }, data: { uses: { increment: 1 } } });
+      }
+      return tx.payment.create({
+        data: {
+          eventId: e.id, boothId, reference: newEnrollmentCode(), method: "VOUCHER", status: "PAID", voucherId: v.id, currency: e.currency, paidAt: new Date(),
+          amountCentavos: v.kind === "ONE_TIME" && !v.complimentary ? e.priceCentavos : 0, // sold at the counter; unlimited and replacement codes are complimentary
+        },
+      });
     });
     await this.audit.record({ actor: `booth:${boothId}`, action: "voucher.redeem", entityType: "voucher", entityId: v.id, ip, metadata: { paymentId: p.id } });
     return { paymentId: p.id, reference: p.reference, complimentary: p.amountCentavos === 0 };
@@ -146,7 +155,7 @@ export class SelfServiceService {
    * When a session starts on a self-service event: paid events need a paid, unused payment for
    * this event; free-session events record a FREE entry so reports count them.
    */
-  async claimForSession(eventId: string, boothId: string, sessionId: string, paymentId?: string) {
+  async claimForSession(eventId: string, boothId: string, sessionId: string, at: Date, paymentId?: string, voucherCode?: string, ip?: string) {
     const e = await this.db.event.findUniqueOrThrow({ where: { id: eventId } });
     if (e.kind !== "SELF_SERVICE") return;
     if (e.freeSessions) {
@@ -154,9 +163,35 @@ export class SelfServiceService {
       return;
     }
     const required = () => new ApiError(HttpStatus.PAYMENT_REQUIRED, "PAYMENT_REQUIRED", "This session hasn't been paid for");
+    if (!paymentId && voucherCode) paymentId = await this.claimOffline(e, boothId, sessionId, voucherCode, at, ip);
     if (!paymentId) throw required();
-    const { count } = await this.db.payment.updateMany({ where: { id: paymentId, eventId, status: "PAID", sessionId: null }, data: { sessionId } });
+    const { count } = await this.db.payment.updateMany({ where: { id: paymentId, eventId, status: "PAID", OR: [{ sessionId: null }, { sessionId }] }, data: { sessionId } }); // or: a retry
     if (!count) throw required();
+  }
+
+  /**
+   * A code the booth took without internet, arriving with its session. The guest has been served, so one that
+   * was voided or ran out meanwhile still counts; one that was already used doesn't.
+   */
+  private async claimOffline(e: { id: string; priceCentavos: number; currency: string }, boothId: string, sessionId: string, code: string, at: Date, ip?: string) {
+    const v = await this.db.voucher.findUnique({ where: { codeHash: hashToken(normalizeEnrollmentCode(code)) } });
+    if (!v || v.eventId !== e.id || v.boothId !== boothId || v.kind !== "ONE_TIME" || !v.offlineHash) {
+      await this.audit.record({ actor: `booth:${boothId}`, action: "voucher.redeem.failed", entityType: "event", entityId: e.id, ip, metadata: { offline: true } });
+      return;
+    }
+    const p = await this.db.$transaction(async (tx) => {
+      const { count } = await tx.voucher.updateMany({ where: { id: v.id, uses: 0 }, data: { uses: 1 } });
+      if (!count) return null;
+      return tx.payment.create({ data: { eventId: e.id, boothId, sessionId, reference: newEnrollmentCode(), method: "VOUCHER", status: "PAID", voucherId: v.id, currency: e.currency, paidAt: at, amountCentavos: v.complimentary ? 0 : e.priceCentavos } });
+    });
+    if (p) {
+      await this.audit.record({ actor: `booth:${boothId}`, action: "voucher.redeem", entityType: "voucher", entityId: v.id, ip, metadata: { paymentId: p.id, offline: true } });
+      return p.id;
+    }
+    // used here already: the booth redeemed it but never got the answer, or this is the same session again
+    const existing = (await this.db.payment.findFirst({ where: { voucherId: v.id, boothId, status: "PAID", OR: [{ sessionId: null }, { sessionId }] }, select: { id: true } }))?.id;
+    if (!existing) await this.audit.record({ actor: `booth:${boothId}`, action: "voucher.redeem.failed", entityType: "event", entityId: e.id, ip, metadata: { offline: true } });
+    return existing;
   }
 
   // ---------- QR payments (PayMongo) ----------

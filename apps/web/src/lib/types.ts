@@ -8,7 +8,7 @@ export interface EventConfig {
   layout: "landscape" | "strip" | "grid"; footerText: string;
   pattern: "none" | "dots" | "stripes" | "grid" | "confetti" | "waves" | "gradient";
   frameStyle: "line" | "double" | "corners" | "none"; photoStyle: "rounded" | "square" | "white"; fontStyle: "serif" | "sans" | "mono"; showDate: boolean; logo: string | null; logoPosition: "left" | "center" | "right"; logoSize: number; printEnabled: boolean; printCopies: number;
-  galleryEnabled: boolean; galleryRetentionDays: number; saveOriginals: boolean;
+  galleryEnabled: boolean; galleryRetentionDays: number; saveOriginals: boolean; boomerang: boolean;
 }
 
 export interface EventDto {
@@ -34,7 +34,8 @@ export interface PrinterConfig { enabled: boolean; printerName: string | null; p
 export interface StationDto {
   id: string; name: string; code: string; enabled: boolean; printerName: string | null; paperSize: PrinterConfig["paperSize"]; orientation: PrinterConfig["orientation"];
   online: boolean; ready: boolean; busy: boolean; lastPollAt: string | null; lastError: string | null;
-  computer: null | { hostname: string | null; os: string | null; agentVersion: string | null; simulated: boolean; enrolledAt: string | null };
+  computer: null | { hostname: string | null; os: string | null; agentVersion: string | null; simulated: boolean; enrolledAt: string | null; remote: boolean };
+  lastCommand: CommandDto | null;
   printers: { name: string; isDefault?: boolean }[]; enrollmentExpiresAt: string | null; booths: { id: string; name: string }[];
 }
 export interface PrintJobDto {
@@ -45,12 +46,15 @@ export interface PrintJobDto {
 export interface SessionStats { sessions: number; completed: number; photos: number }
 export interface EventSessions { byBooth: Record<string, SessionStats>; total: SessionStats }
 
+export type CommandAction = "RELOAD_KIOSK" | "RESTART_AGENT" | "UPDATE_AGENT";
+export interface CommandDto { action: CommandAction; createdAt: string; state: "sent" | "received" | "done" | "failed" | "expired"; error: string | null }
+
 export interface BoothDto {
   id: string; name: string; code: string; notes: string | null; state: "UNREGISTERED" | "READY" | "REVOKED";
   status: BoothStatus; online: boolean; simulated: boolean;
-  camera: CameraConfig; printer: PrinterConfig; printMode: "FIXED" | "ROTATE"; stations: { id: string; name: string; code: string; enabled: boolean; online: boolean; ready: boolean }[]; staffMenu: boolean; configVersion: string; configApplied: boolean;
+  camera: CameraConfig; printer: PrinterConfig; printMode: "FIXED" | "ROTATE"; stations: { id: string; name: string; code: string; enabled: boolean; online: boolean; ready: boolean }[]; staffMenu: boolean; paused: boolean; lastCommand: CommandDto | null; configVersion: string; configApplied: boolean;
   device: null | {
-    hostname: string | null; os: string | null; agentVersion: string | null; identifier: string; enrolledAt: string;
+    hostname: string | null; os: string | null; agentVersion: string | null; identifier: string; enrolledAt: string; online: boolean; remote: boolean;
     lastHeartbeatAt: string | null; lastError: string | null; appliedConfigVersion: string | null;
     telemetry: {
       storage?: { freeBytes: number; totalBytes: number }; pendingUploads?: number; pendingPrints?: number;
@@ -65,6 +69,7 @@ export interface BoothDto {
     pairedAt: string; lastSeenAt: string | null; userAgent: string | null; lastError: string | null; online: boolean;
     telemetry: {
       camera?: { status: string; name?: string; resolution?: string }; cameras?: { id: string; name: string; provider: string }[];
+      screen?: string;
       queue?: { pending: number; failed: number; lastSyncAt: string | null }; // the kiosk's offline outbox
     };
   };
@@ -83,6 +88,6 @@ export interface EventPhotos {
   page: number; pageSize: number; total: number;
   sessions: {
     id: string; startedAt: string; status: string; booth: { name: string; code: string } | null; galleryToken: string | null;
-    photos: { id: string; kind: "DESIGN" | "ORIGINAL"; index: number; status: string; error: string | null; width: number | null; height: number | null; thumbUrl: string | null; downloadUrl?: string | null }[];
+    photos: { id: string; kind: "DESIGN" | "BOOMERANG" | "ORIGINAL"; index: number; status: string; error: string | null; width: number | null; height: number | null; thumbUrl: string | null; downloadUrl?: string | null }[];
   }[];
 }

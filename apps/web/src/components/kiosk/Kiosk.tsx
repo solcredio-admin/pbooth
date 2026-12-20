@@ -10,6 +10,8 @@ import { composeTemplate, printCanvas, toJpeg } from "@/lib/template/compose";
 import { plan, type Layout } from "@/lib/template/layout";
 import { PALETTES, STYLE_LABEL, STYLE_OPTIONS, type Look, type StyleKey } from "@/lib/template/styles";
 import { boothAspect, frameShot, snapshot } from "@/lib/kiosk/frame";
+import { LOOP_MS, LoopRing, type Loop } from "@/lib/kiosk/boomerang";
+import { markUsed, offlineVoucher, wasUsed } from "@/lib/kiosk/voucher";
 import { peso } from "@/lib/peso";
 import { Help } from "./Help";
 import { Keypad } from "./Keypad";
@@ -19,7 +21,7 @@ import { countdownBeep, readyDing, shutterSound, unlockSound, warningTick } from
 import QRCode from "qrcode";
 
 type Screen =
-  | "loading" | "unpaired" | "wrong-booth" | "idle" | "agent" | "camera"
+  | "loading" | "unpaired" | "wrong-booth" | "idle" | "paused" | "agent" | "camera"
   | "welcome" | "help" | "pay" | "choose" | "ready" | "countdown" | "composing" | "review" | "done";
 
 const INACTIVITY_MS = 60_000; // a guest who walks away mid-session
@@ -62,7 +64,8 @@ function CameraHelp() {
 const READY_SECONDS = 10;
 const GUEST = new Set<Screen>(["help", "pay", "choose", "ready", "countdown", "composing", "review", "done"]);
 
-interface Shot { blob: Blob; url: string; printBlob?: Blob } // printBlob: the 4R sheet when it differs from the design
+// printBlob: the 4R sheet when it differs from the design; loop: the seconds before this shot, for the boomerang
+interface Shot { blob: Blob; url: string; printBlob?: Blob; loop?: Loop | null }
 
 export function Kiosk({ boothCode }: { boothCode: string }) {
   const root = useRef<HTMLDivElement>(null);
@@ -77,7 +80,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   const dslr = config?.camera.provider === "gphoto2";
   const stations = config?.printing?.stations ?? (config?.printer.enabled ? 1 : 0);
   const printWanted = !!(stations && guest?.printEnabled);
-  const agent = useAgent(config?.booth.code, !!config && (dslr || !!config.printer.enabled));
+  const agent = useAgent(config?.booth.code, !!config && (dslr || !!config.printer.enabled), GUEST.has(screen));
   const camReady = dslr ? agent.available && agent.status?.camera?.status === "connected" : cam.state.status === "connected";
   const [printing, setPrinting] = useState(false); // this session was sent to a printer
 
@@ -128,13 +131,17 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   const queueRef = useRef<QueueStatus | null>(null);
   queueRef.current = queueStatus && { pending: queueStatus.pending, failed: queueStatus.failed, lastSyncAt: queueStatus.lastSyncAt, online: queueStatus.online };
   const beatRef = useRef<() => void>(() => undefined);
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const [reloadOrder, setReloadOrder] = useState<string | null>(null); // the admin asked this screen to reload
   useEffect(() => {
     if (!config) return;
     const beat = async () => {
       const c = camRef.current;
       const a = agentRef.current;
       const needsAgent = config.camera.provider === "gphoto2"; // printing can go through another computer
-      const r = await kioskFetch<{ configVersion: string }>("POST", "/kiosk/heartbeat", {
+      const r = await kioskFetch<{ configVersion: string; commands?: { id: string; action: string }[] }>("POST", "/kiosk/heartbeat", {
+        screen: screenRef.current,
         lastError: needsAgent && !a.available ? a.problem ?? "The pbooth agent isn't running on this computer"
           : config.camera.provider === "gphoto2" || c.state.status === "connected" || c.state.status === "idle" ? null : c.state.error ?? c.state.status,
         // a DSLR is reported by the agent itself; the kiosk reports only its webcam
@@ -143,7 +150,12 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
         cameras: c.cameras.slice(0, 20),
         queue: queueRef.current ?? undefined,
       });
-      if (r.ok) { setOnline(true); if (r.data.configVersion !== config.version) loadConfig(); }
+      if (r.ok) {
+        setOnline(true);
+        const reload = r.data.commands?.find((c) => c.action === "RELOAD_KIOSK");
+        if (reload) setReloadOrder(reload.id);
+        if (r.data.configVersion !== config.version) loadConfig();
+      }
       else if (r.status === 401) setScreen("unpaired");
       else setOnline(false);
     };
@@ -158,10 +170,24 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
     if (cam.state.status !== "starting") beatRef.current();
   }, [cam.state.status, agent.available]);
 
+  // Reloading waits for the guest to finish. It's answered first, or the fresh page would get the same order again;
+  // what's still uploading is in the outbox, which survives a reload.
+  useEffect(() => {
+    if (!reloadOrder || GUEST.has(screen)) return;
+    setReloadOrder(null);
+    void kioskFetch("POST", `/kiosk/commands/${reloadOrder}`, {}).then((r) => {
+      if (!r.ok) return; // still an order: the next check-in brings it again
+      if (GUEST.has(screenRef.current)) return setReloadOrder(reloadOrder); // someone started meanwhile: after them
+      document.body.inert = true; // no guest starts on a page that's going away
+      location.reload();
+    });
+  }, [reloadOrder, screen]);
+
   // Which "resting" screen to show, given config and camera. Guests in the middle of a turn are never interrupted.
   useEffect(() => {
     if (!config || GUEST.has(screen) || screen === "unpaired" || screen === "wrong-booth") return;
-    if (dslr && !agent.available) setScreen("agent");
+    if (config.paused) setScreen("paused");
+    else if (dslr && !agent.available) setScreen("agent");
     else if (!live) setScreen("idle");
     else if (!camReady) setScreen("camera");
     else setScreen("welcome");
@@ -284,12 +310,12 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   const mustPay = !!selfService && !selfService.freeSessions;
   const payQrOn = !!selfService?.qr, payVoucherOn = selfService?.vouchers ?? true;
 
-  const startSession = (paymentId?: string, ref?: string) => {
+  const startSession = (paymentId?: string, ref?: string, voucherCode?: string) => {
     setReference(ref ?? null);
     const id = crypto.randomUUID();
     const galleryToken = newGalleryToken();
     session.current = { id, retakes: 0, finished: false, galleryToken };
-    void kioskQueue().add("session-start", id, { id, startedAt: new Date().toISOString(), galleryToken, eventId: config?.event?.id, ...(paymentId ? { paymentId } : {}) });
+    void kioskQueue().add("session-start", id, { id, startedAt: new Date().toISOString(), galleryToken, eventId: config?.event?.id, ...(paymentId ? { paymentId } : {}), ...(voucherCode ? { voucherCode } : {}) });
     history.replaceState(null, "", `/kiosk/${boothCode}/session/${id}`);
     setChoice(null); setLook(null);
     setScreen(selfService ? "choose" : "ready");
@@ -306,10 +332,16 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   const redeem = async () => {
     if (!voucher.trim() || paying) return;
     setPaying(true); setPayError("");
-    const r = await kioskFetch<{ paymentId: string; reference: string }>("POST", "/kiosk/redeem", { code: voucher });
+    const used = await wasUsed(config, voucher); // offline, and its session is still on its way to the server
+    const r = used ? { ok: false as const, status: 404 } : await kioskFetch<{ paymentId: string; reference: string }>("POST", "/kiosk/redeem", { code: voucher }, 15_000);
+    if (r.ok) { await markUsed(config, voucher); setPaying(false); startSession(r.data.paymentId, r.data.reference); return; }
+    if (r.status === 0 || r.status >= 500) {
+      // no internet: codes made for this booth can be checked right here
+      const code = await offlineVoucher(config, voucher);
+      if (code) { setPaying(false); startSession(undefined, code, code); return; }
+    }
     setPaying(false);
-    if (r.ok) { startSession(r.data.paymentId, r.data.reference); return; }
-    setPayError(r.status === 0 ? "No internet right now. Vouchers need a connection; please try again in a moment."
+    setPayError(r.status === 0 || r.status >= 500 ? "No internet right now, so this code can't be checked. Please try again in a moment or ask the staff."
       : r.status === 429 ? "Too many tries. Please ask the staff for help."
       : "That code isn't valid here, or it's already been used.");
   };
@@ -387,6 +419,19 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
     if (!quiet) setScreen("review");
   }, [config, guest, layout, pageOrientation, look]);
 
+  // The boomerang: the live preview's last moments before each shutter, sampled while the countdown runs.
+  const ring = useRef(new LoopRing());
+  const looping = screen === "countdown" && !peek && !!guest?.boomerang;
+  useEffect(() => {
+    ring.current.clear();
+    if (!looping) return;
+    const t = setInterval(() => {
+      const media = root.current?.querySelector<HTMLVideoElement | HTMLImageElement>(".k-view .k-media");
+      if (media) ring.current.add(media, rotation, aspect);
+    }, LOOP_MS);
+    return () => clearInterval(t);
+  }, [looping, rotation, aspect]);
+
   // The countdown ticks once a second, then the shutter fires. In a multi-shot sequence the next
   // shorter countdown starts by itself; after the last photo the design is composed.
   useEffect(() => {
@@ -422,6 +467,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
       peekCtl.current = { retake: () => { retake = true; next(); } };
       setTimeout(() => { timerDone = true; next(); }, (guest?.previewSeconds ?? 3) * 1000);
     };
+    const loop = looping ? ring.current.take() : Promise.resolve(null);
     let instant = false;
     if (showPeek) {
       const media = root.current?.querySelector<HTMLVideoElement | HTMLImageElement>(".k-view .k-media");
@@ -430,9 +476,10 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
     }
     (dslr ? agent.capture() : cam.capture())
       .then((raw) => frameShot(raw, rotation, aspect))
-      .then((blob) => {
+      .then(async (blob) => {
+        const moving = await loop;
         if (cancelled) return;
-        const shot = { blob, url: URL.createObjectURL(blob) };
+        const shot: Shot = { blob, url: URL.createObjectURL(blob), loop: moving };
         const list = [...shotsRef.current];
         if (redo !== null) { URL.revokeObjectURL(list[redo].url); list[redo] = shot; } else list.push(shot);
         setShots(list);
@@ -541,9 +588,11 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
       // screen resets (the next guest never sees them), retrying through network blips.
       // (If the design couldn't be drawn, the first shot stands in for it so the guest still gets a photo.)
       const main = design?.blob ?? shots[0]?.blob;
-      const files: [Blob, "DESIGN" | "ORIGINAL", number][] = [
+      const best = shots.map((x) => x.loop).filter((x) => !!x).sort((a, b) => b.motion - a.motion)[0]; // the liveliest shot
+      const files: [Blob, "DESIGN" | "ORIGINAL" | "BOOMERANG", number][] = [
         ...(main ? [[main, "DESIGN", 0] as [Blob, "DESIGN", number]] : []),
         ...(guest?.saveOriginals ? shots.map((x, i) => [x.blob, "ORIGINAL", i + 1] as [Blob, "ORIGINAL", number]) : []),
+        ...(guest?.boomerang && best ? [[best.blob, "BOOMERANG", 0] as [Blob, "BOOMERANG", number]] : []),
       ];
       // Into the durable outbox: delivered whenever the cloud is reachable, even after a reload.
       setSaving({ total: files.length, pending: files.length });
@@ -675,6 +724,14 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
         </Center>
       )}
 
+      {screen === "paused" && (
+        <Center>
+          <p className="k-cap">{config?.event?.name ?? config?.booth.name}</p>
+          <h1 className="k-title">Be right back.</h1>
+          <p className="k-text">This booth is taking a short break. Please check again in a little while.</p>
+        </Center>
+      )}
+
       {screen === "idle" && (
         <Center>
           <p className="k-cap">{config?.booth.name} · {config?.booth.code}</p>
@@ -711,7 +768,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
       )}
 
       {/* also when the camera is down: that's exactly when a guest who paid needs it */}
-      {selfService && !selfService.freeSessions && ["welcome", "camera", "agent"].includes(screen) && (
+      {selfService && !selfService.freeSessions && ["welcome", "camera", "agent", "paused"].includes(screen) && (
         <button type="button" className="k-helplink" onClick={() => setScreen("help")}>Need help or a refund?</button>
       )}
       {screen === "help" && <Help onClose={closeHelp} />}

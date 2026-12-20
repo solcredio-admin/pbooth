@@ -5,6 +5,7 @@ import { BoothsService } from "../booths/booths.service.js";
 import { ApiError } from "../common/errors.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { normalizeEnrollmentCode } from "../booths/codes.js";
+import { offlineVouchers } from "../selfservice/vouchers.js";
 import type { KioskHeartbeat, Pair } from "./kiosk.schemas.js";
 import { verifyPassword } from "../auth/password.js";
 import { signTicket } from "../devices/ticket.js";
@@ -68,15 +69,26 @@ export class KioskService {
   async config(boothId: string) {
     const b = await this.booths.row(boothId);
     const live = b.events.find((eb) => eb.event.status === "ACTIVE")?.event;
-    return { ...this.booths.deviceConfig(b), storage: this.storage.enabled, galleryRetentionDays: live?.config?.galleryRetentionDays ?? 30 };
+    const c = this.booths.deviceConfig(b);
+    const codes = await this.codes(boothId, c.event);
+    return {
+      ...c, version: c.version + codes.tag, storage: this.storage.enabled, galleryRetentionDays: live?.config?.galleryRetentionDays ?? 30,
+      event: c.event && { ...c.event, selfService: c.event.selfService && { ...c.event.selfService, offlineVouchers: codes.items } },
+    };
+  }
+
+  /** Voucher codes this kiosk may take without internet; part of its version, so it fetches new ones by itself. */
+  private codes(boothId: string, e: { id: string; selfService?: { freeSessions: boolean; vouchers: boolean } | null } | null) {
+    return e?.selfService?.vouchers && !e.selfService.freeSessions ? offlineVouchers(this.db, boothId, e.id) : { items: [], tag: "" };
   }
 
   async heartbeat(kioskId: string, boothId: string, hb: KioskHeartbeat, userAgent?: string) {
     await this.db.kiosk.update({
       where: { id: kioskId },
-      data: { lastSeenAt: new Date(), lastError: hb.lastError ?? null, userAgent, telemetry: { camera: hb.camera, cameras: hb.cameras?.map((c) => ({ ...c, provider: "webcam" })), queue: hb.queue } },
+      data: { lastSeenAt: new Date(), lastError: hb.lastError ?? null, userAgent, telemetry: { camera: hb.camera, cameras: hb.cameras?.map((c) => ({ ...c, provider: "webcam" })), queue: hb.queue, screen: hb.screen } },
     });
     this.booths.push([boothId]);
-    return { configVersion: this.booths.deviceConfig(await this.booths.row(boothId)).version };
+    const c = this.booths.deviceConfig(await this.booths.row(boothId));
+    return { configVersion: c.version + (await this.codes(boothId, c.event)).tag };
   }
 }

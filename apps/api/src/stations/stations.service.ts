@@ -3,7 +3,7 @@ import { PrismaService } from "../prisma.service.js";
 import { AuditService, changes } from "../audit/audit.service.js";
 import { BoothsService } from "../booths/booths.service.js";
 import { newEnrollmentCode, newStationCode, normalizeEnrollmentCode } from "../booths/codes.js";
-import { STATION_READY_SECONDS, stationOnline } from "../booths/status.js";
+import { commandDto, remoteAgent, STATION_READY_SECONDS, stationOnline } from "../booths/status.js";
 import { hashToken } from "../auth/tokens.js";
 import { ApiError, notFound } from "../common/errors.js";
 import { CONFIG, type Config } from "../config.js";
@@ -16,7 +16,7 @@ const ENROLLMENT_MINUTES = 30;
 const MAX_REQUEUES = 6; // handed back this often: staff look at it
 const STUCK_MS = 3 * 60_000; // a station holding one print this long isn't counted on: backups may step in
 const HELD = { status: { in: ["CLAIMED", "PRINTING"] } } satisfies Prisma.PrintJobWhereInput;
-const include = { booths: { include: { booth: { select: { id: true, name: true } } } } } as const satisfies Prisma.StationInclude;
+const include = { commands: { orderBy: { createdAt: "desc" }, take: 1 }, booths: { include: { booth: { select: { id: true, name: true } } } } } as const satisfies Prisma.StationInclude;
 type Row = Prisma.StationGetPayload<{ include: typeof include }>;
 const jobInclude = { booth: { select: { name: true } }, event: { select: { name: true, timeZone: true } }, station: { select: { name: true } } } as const satisfies Prisma.PrintJobInclude;
 
@@ -96,7 +96,8 @@ export class StationsService implements OnModuleInit, OnModuleDestroy {
       printerName: s.printerName, paperSize: s.paperSize, orientation: s.orientation,
       online: stationOnline(s, now), ready: s.enabled && s.ready && stationOnline(s, now), busy,
       lastPollAt: s.lastPollAt, lastError: s.lastError,
-      computer: s.tokenHash ? { hostname: s.hostname, os: s.os, agentVersion: s.agentVersion, simulated: s.simulated, enrolledAt: s.enrolledAt } : null,
+      computer: s.tokenHash ? { hostname: s.hostname, os: s.os, agentVersion: s.agentVersion, simulated: s.simulated, enrolledAt: s.enrolledAt, remote: remoteAgent(s.agentVersion) } : null,
+      lastCommand: commandDto(s.commands[0], now),
       printers: (s.printers ?? []) as { name: string; isDefault?: boolean }[],
       enrollmentExpiresAt: s.enrollmentExpiresAt && s.enrollmentExpiresAt.getTime() > now ? s.enrollmentExpiresAt : null,
       booths: s.booths.map((b) => b.booth),

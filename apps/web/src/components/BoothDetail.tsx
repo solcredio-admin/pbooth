@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, type FormEvent } from "react";
 import { send } from "@/lib/client-api";
 import { useLiveBooths } from "@/lib/live";
+import { BoothRemote } from "./RemoteControl";
 import { DeleteZone } from "./DeleteZone";
 import { Tabs } from "./Tabs";
 import { Lockdown } from "./Lockdown";
@@ -109,6 +110,7 @@ export function BoothDetail({ initial, events, stations, origin }: { initial: Bo
               </>
             )}
           </section>
+          <BoothRemote booth={b} readOnly={!may.manageBooths} />
           <section className="side-card" aria-labelledby="side-event">
             <h2 id="side-event">Event</h2>
             {b.liveEvent ? (

@@ -29,6 +29,13 @@ export function boothStatus(f: StatusFacts, offlineAfterSeconds: number, now = n
   return f.hasLiveEvent ? "ACTIVE" : "ONLINE";
 }
 
+/** Agents from 0.6.0 on can be restarted and updated from the admin. */
+export const remoteAgent = (version: string | null | undefined) => { const m = /^(\d+)\.(\d+)\./.exec(version ?? ""); return !!m && (Number(m[1]) > 0 || Number(m[2]) >= 6); };
+
+/** The last order sent to a booth or station, and what became of it. */
+export const commandDto = (c: { action: string; createdAt: Date; expiresAt: Date; deliveredAt: Date | null; doneAt: Date | null; error: string | null } | undefined, now = Date.now()) =>
+  c ? { action: c.action, createdAt: c.createdAt, error: c.error, state: c.error ? "failed" : c.doneAt ? "done" : c.deliveredAt ? "received" : c.expiresAt.getTime() > now ? "sent" : "expired" } : null;
+
 /** A station that hasn't asked for work for this long is not picked for prints. */
 export const STATION_READY_SECONDS = 10;
 export const stationOnline = (s: { lastPollAt: Date | null }, now = Date.now()) => !!s.lastPollAt && now - s.lastPollAt.getTime() <= STATION_READY_SECONDS * 1000;

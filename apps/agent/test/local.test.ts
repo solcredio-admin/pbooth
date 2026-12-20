@@ -15,7 +15,7 @@ import { Store } from "../src/store.js";
 const PORT = 47900 + Math.floor(Math.random() * 90);
 const SITE = "https://pbooth.example.com";
 const booth = { boothId: "b-1", boothCode: "PB-TEST", localSecret: randomBytes(32).toString("base64url") };
-let server: Server;
+let server: Server, guests = 0;
 
 // Raw HTTP so the test can set Host/Origin exactly as a browser or attacker would.
 function req(method: string, path: string, headers: Record<string, string> = {}, body?: Buffer | string) {
@@ -45,6 +45,7 @@ beforeAll(async () => {
   server = await startLocalServer({
     port: PORT, version: "test", simulated: true, photosDir: dir, allowedOrigins: () => [SITE], identity: () => booth,
     camera: () => camera, printer: () => printer, queue, getJob: (id) => store.job(id), queueSummary: () => store.summary(),
+    onGuest: () => { guests++; },
     printSettings: () => ({ enabled: true, printerName: null, paperSize: "4x6", orientation: "portrait" }),
   });
 });
@@ -91,6 +92,9 @@ describe("agent local API security", () => {
     const s = await req("GET", "/status", { origin: SITE, authorization: `Bearer ${token}` });
     expect(s.status).toBe(200);
     expect(json(s.body).camera.compatibility).toBe("simulated");
+    expect(guests).toBe(0);
+    await req("GET", "/status?guest=1", { origin: SITE, authorization: `Bearer ${token}` });
+    expect(guests).toBe(1); // a restart now waits for them
     // tokens in the URL only work for the live-view image
     expect((await req("GET", `/status?t=${token}`, { origin: SITE })).status).toBe(401);
   });

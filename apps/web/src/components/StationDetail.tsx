@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { AgentInstall, AgentRemove } from "./AgentInstall";
 import { Ago } from "./Ago";
+import { StationRemote } from "./RemoteControl";
 import { DeleteZone } from "./DeleteZone";
 import { PrintJobs } from "./PrintJobs";
 import { stationState } from "./StationsBoard";
@@ -104,6 +105,7 @@ export function StationDetail({ station: s, all, jobs, origin }: { station: Stat
                   <dt>Connected</dt><dd><Ago iso={s.computer.enrolledAt} /></dd>
                 </dl>
                 {!s.lastPollAt && <p className="cap">This agent is too old to take prints from other booths. Install the latest one on that computer; its own booth keeps printing until then.</p>}
+                {!readOnly && <StationRemote station={s} />}
                 {!readOnly && <button className="plain cap" type="button" disabled={busy} onClick={() => run("POST", `/stations/${s.id}/sign-out`)}>Sign this computer out</button>}
               </>
             ) : <p className="cap">Not connected yet.</p>}

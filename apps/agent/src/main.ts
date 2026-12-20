@@ -14,6 +14,9 @@ import { compatibilityFor } from "./camera/registry.js";
 import { CupsPrinter } from "./printer/cups.js";
 import { WindowsPrinter } from "./printer/windows.js";
 import { available } from "./exec.js";
+import { supervise, useInstalled } from "./supervisor.js";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // Booth networks (café and venue Wi-Fi) often advertise IPv6 that doesn't actually work: try IPv4
 // first and don't wait long on a dead address, or every request to the server times out.
@@ -29,10 +32,14 @@ async function main() {
   if (cmd === "enroll") {
     const server = flag("server"), code = flag("code");
     if (!server || !code) throw new Error("Usage: pbooth-agent enroll --server https://<host> --code XXXX-XXXX [--simulate]");
+    useInstalled(dir); // the installer just put the latest version there
     const r = await enroll(store, server, code, args.includes("--simulate"));
     console.log(`Enrolled as ${r.kind} ${r.name} (${r.code}). Start it with: pbooth-agent run`);
   } else if (cmd === "run") {
-    await runAgent(store, dir, Number(flag("port")) || DEFAULT_PORT);
+    if (process.env.PBOOTH_AGENT_CHILD) {
+      process.on("disconnect", () => process.exit(0)); // the supervisor is gone
+      await runAgent(store, dir, Number(flag("port")) || DEFAULT_PORT);
+    } else process.exit(await supervise(dir, dirname(dirname(fileURLToPath(import.meta.url))), args));
   } else if (cmd === "doctor" || cmd === "status") {
     const id = identity(store);
     console.log(`pbooth agent ${AGENT_VERSION} · ${platform()} · state in ${dir}`);

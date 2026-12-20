@@ -21,7 +21,7 @@ export function SettingsView({ storage, backups, users, alerts, version, history
   const admin = me.role === "OWNER" || me.role === "SUPER_ADMIN";
   const tabs: { id: Tab; label: string }[] = [
     { id: "account", label: "Account" },
-    ...(admin ? [...(users ? [{ id: "users" as const, label: "Users" }] : []), { id: "alerts" as const, label: "Alerts" }, { id: "backups" as const, label: "Backups" }, { id: "storage" as const, label: "Storage" }, { id: "audit" as const, label: "Audit log" }] : []),
+    ...(admin ? [...(users ? [{ id: "users" as const, label: "Users" }] : []), { id: "alerts" as const, label: "Alerts" }, ...(backups ? [{ id: "backups" as const, label: "Backups" }] : []), { id: "storage" as const, label: "Storage" }, { id: "audit" as const, label: "Audit log" }] : []),
     { id: "about", label: "About" },
   ];
   const [tab, setTab] = useState<Tab>(history && admin ? "audit" : "account"); // ?history=<id> from an event, booth or station page

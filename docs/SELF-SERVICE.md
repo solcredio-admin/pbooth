@@ -84,9 +84,8 @@ Attract screen ─tap→ Choose a package ─→ Pay ─→ Get ready (10 s) ─
   printable as a sheet of cards with a QR the booth camera could also scan later.
 - The cashier sells one with the coffee; the guest types it at the booth.
 - **One use only**, checked by the server. Codes are stored hashed; guessing is rate-limited.
-- **Offline**: the booth keeps a list of the location's unused voucher hashes, so a voucher still
-  works without internet; redemptions sync later. (With one booth per location this can't be used
-  twice; with several booths, the rare offline double-use is flagged in reports.)
+- **Offline** (built 2026-12-20): a batch made for one booth works there without internet; the booth keeps its
+  unused codes' hashes and the sale arrives with the session. No other booth takes those codes, so no double use.
 - Reports: sold vs used, by batch, by day; void a lost batch in one click.
 
 ## 5. What you see as the owner

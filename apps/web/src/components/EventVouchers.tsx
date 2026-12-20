@@ -7,7 +7,7 @@ import type { EventDto } from "@/lib/types";
 
 interface VoucherRow {
   id: string; kind: "ONE_TIME" | "UNLIMITED"; hint: string; label: string | null; batch: string | null; uses: number;
-  expiresAt: string | null; voidedAt: string | null; createdAt: string; createdBy: { username: string } | null;
+  expiresAt: string | null; voidedAt: string | null; createdAt: string; createdBy: { username: string } | null; booth: { name: string } | null;
 }
 interface NewCodes { kind: VoucherRow["kind"]; batch: string | null; label: string | null; expiresAt: string | null; codes: string[] }
 
@@ -20,24 +20,26 @@ const status = (v: VoucherRow) =>
 export function EventVouchers({ event, readOnly = false }: { event: EventDto; readOnly?: boolean }) {
   const me = useMe();
   const [items, setItems] = useState<VoucherRow[] | null>(null);
+  const [booths, setBooths] = useState<{ id: string; name: string }[]>([]);
+  const [kind, setKind] = useState<VoucherRow["kind"]>("ONE_TIME");
   const [made, setMade] = useState<NewCodes | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
-    const r = await send<{ items: VoucherRow[] }>("GET", `/events/${event.id}/vouchers`);
-    if (r.ok) setItems(r.data.items); else setError(r.message);
+    const r = await send<{ items: VoucherRow[]; booths: { id: string; name: string }[] }>("GET", `/events/${event.id}/vouchers`);
+    if (r.ok) { setItems(r.data.items); setBooths(r.data.booths); } else setError(r.message);
   }, [event.id]);
   useEffect(() => { void load(); }, [load]);
 
   const create = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const kind = String(f.get("kind")) as VoucherRow["kind"];
     const expires = String(f.get("expires") ?? "");
     setBusy(true); setError("");
     const r = await send<NewCodes>("POST", `/events/${event.id}/vouchers`, {
       kind, count: Number(f.get("count")) || 1, label: String(f.get("label") ?? ""),
       expiresAt: expires ? new Date(`${expires}T23:59:59`).toISOString() : null,
+      boothId: String(f.get("boothId") ?? "") || null,
     });
     setBusy(false);
     if (!r.ok) return setError(r.message);
@@ -58,7 +60,7 @@ export function EventVouchers({ event, readOnly = false }: { event: EventDto; re
         <div className="host-head"><span className="cap">{peso(event.priceCentavos, event.currency)} per paid session · codes work only at this event</span><h2 id="v-make">Make vouchers</h2></div>
         <form className="inline-form add-user" onSubmit={create}>
           <label className="field narrow-field"><span>Type</span>
-            <select name="kind" defaultValue="ONE_TIME">
+            <select name="kind" value={kind} onChange={(e) => setKind(e.target.value as VoucherRow["kind"])}>
               <option value="ONE_TIME">One-time (sold at the counter)</option>
               {(me.role === "OWNER" || me.role === "SUPER_ADMIN") && <option value="UNLIMITED">Unlimited (owner, free sessions)</option>}
             </select>
@@ -76,6 +78,13 @@ export function EventVouchers({ event, readOnly = false }: { event: EventDto; re
             <input name="expires" type="date" />
             <span className="hint">Optional</span>
           </label>
+          {kind === "ONE_TIME" && booths.length > 0 && <label className="field"><span>Works at</span>
+            <select name="boothId" defaultValue="">
+              <option value="">Any booth of this event (needs internet)</option>
+              {booths.map((b) => <option key={b.id} value={b.id}>Only {b.name}, also without internet</option>)}
+            </select>
+            <span className="hint">A booth learns its codes while online</span>
+          </label>}
           <button className="btn" type="submit" disabled={busy}>{busy ? "Making…" : "Make codes"}</button>
         </form>
         {error && <p className="cap err" role="alert">{error}</p>}
@@ -93,7 +102,7 @@ export function EventVouchers({ event, readOnly = false }: { event: EventDto; re
                 {items.map((v) => (
                   <tr key={v.id} className={status(v) === "Active" ? undefined : "muted"}>
                     <td><code>••••-{v.hint}</code></td>
-                    <td>{v.kind === "ONE_TIME" ? "One-time" : `Unlimited · ${v.uses} use${v.uses === 1 ? "" : "s"}`}</td>
+                    <td>{v.kind === "ONE_TIME" ? `One-time${v.booth ? ` · ${v.booth.name} only` : ""}` : `Unlimited · ${v.uses} use${v.uses === 1 ? "" : "s"}`}</td>
                     <td><span className={"pill " + (status(v) === "Active" ? "s-ACTIVE" : status(v) === "Used" ? "s-COMPLETED" : "s-ARCHIVED")}>{status(v)}</span></td>
                     <td className="hide-sm">{v.label ?? "—"}{v.batch && <span className="cap"> · batch {v.batch}</span>}</td>
                     <td className="hide-sm cap">{new Date(v.createdAt).toLocaleDateString()}{v.createdBy ? ` · ${v.createdBy.username}` : ""}</td>

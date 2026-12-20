@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { CloudError, type Cloud, type StationJob, type StationSettings } from "./cloud.js";
+import { CloudError, type Cloud, type Command, type StationJob, type StationSettings } from "./cloud.js";
 import type { PrintQueue } from "./printer/queue.js";
 import type { Store } from "./store.js";
 
@@ -21,6 +21,7 @@ export class Station {
   settings: StationSettings | null = null;
   private failures = new Map<string, number>();
   private stoppedAt = 0;
+  commands: Command[] = []; // from the last answer
 
   constructor(
     private readonly store: Store, private readonly queue: PrintQueue, private readonly cloud: Pick<Cloud, "poll" | "report" | "download">,
@@ -35,6 +36,7 @@ export class Station {
     const first = !this.settings;
     const r = await this.cloud.poll({ ...this.about, ready: !first && !hw.error, error: hw.error?.slice(0, 500) ?? null, printers: hw.printers.slice(0, 40) });
     this.settings = r.station;
+    this.commands = r.commands ?? [];
     if (first) hw = await this.hardware(r.station); // before printing anything it already held
     this.stoppedAt = hw.error ? this.stoppedAt || Date.now() : 0;
     let moved = first;

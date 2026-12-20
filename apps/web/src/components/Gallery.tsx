@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { commonAspect } from "@/lib/aspect";
 import { buttonOn, inkOn } from "@/lib/contrast";
 
-interface Meta { reference: string | null; scope: "SESSION" | "EVENT"; event: { name: string; date: string; primaryColor: string; accentColor: string }; expiresAt: string; retentionDays: number; ready: number; pending: number }
-interface Item { id: string; kind: "DESIGN" | "ORIGINAL"; index: number; width: number | null; height: number | null; thumbUrl: string; previewUrl: string; downloadUrl: string }
+interface Meta { reference: string | null; scope: "SESSION" | "EVENT"; event: { name: string; date: string; primaryColor: string; accentColor: string }; expiresAt: string | null; retentionDays: number; ready: number; pending: number }
+interface Item { id: string; kind: "DESIGN" | "BOOMERANG" | "ORIGINAL"; index: number; width: number | null; height: number | null; thumbUrl: string; previewUrl: string; downloadUrl: string }
 
 const Down = () => <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 4v11" /><path d="m7.5 11 4.5 4.5L16.5 11" /><path d="M5 20h14" /></svg>;
 
@@ -73,8 +73,8 @@ export function Gallery({ token }: { token: string }) {
     return () => window.removeEventListener("keydown", key);
   }, [isOpen, go]);
 
-  const expires = meta ? new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric", year: "numeric" }).format(new Date(meta.expiresAt)) : "";
-  const label = (p: Item) => (p.kind === "DESIGN" ? "photo" : `photo ${p.index}`);
+  const expires = meta?.expiresAt ? new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric", year: "numeric" }).format(new Date(meta.expiresAt)) : "";
+  const label = (p: Item) => (p.kind === "DESIGN" ? "photo" : p.kind === "BOOMERANG" ? "boomerang" : `photo ${p.index}`);
 
   return (
     <div ref={root} className="gal">
@@ -99,7 +99,7 @@ export function Gallery({ token }: { token: string }) {
             {items.map((p) => (
               <figure key={p.id} className={p.kind === "DESIGN" ? "design" : "shot"}>
                 <button type="button" className="gal-photo" onClick={() => setOpenId(p.id)} aria-label={`View ${label(p)}`}>
-                  <img src={meta.scope === "SESSION" && p.kind === "DESIGN" ? p.previewUrl : p.thumbUrl} alt="" loading="lazy" />
+                  <img src={meta.scope === "SESSION" && p.kind !== "ORIGINAL" ? p.previewUrl : p.thumbUrl} alt="" loading="lazy" />
                 </button>
                 <a className="gal-btn" href={p.downloadUrl} aria-label={`Download ${label(p)}`}><Down />Download</a>
               </figure>
@@ -109,7 +109,7 @@ export function Gallery({ token }: { token: string }) {
           {meta.pending > 0 && items.length > 0 && <p className="gal-note pulse">{meta.pending} more on the way…</p>}
           <footer className="gal-foot">
             {meta.reference && <p>Your reference: <b>{meta.reference}</b></p>}
-            Private link: only people who have it can see these photos. They&apos;re deleted after {expires}.
+            Private link: only people who have it can see these photos. {expires ? `They're deleted after ${expires}.` : `Photos are kept for ${meta.retentionDays} days.`}
           </footer>
         </>
       )}

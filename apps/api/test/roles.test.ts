@@ -31,12 +31,13 @@ describe.skipIf(!url)("users and roles", () => {
     const st = async (f: typeof O, path: string, init: Parameters<typeof call>[1] = {}) => (await f(path, init)).status;
     const ok = (s: number) => s < 300;
 
-    // users and roles: the owner only; settings: owner and super admin
+    // users, roles and backups: the owner only; other settings: owner and super admin
     expect(ok(await st(SA, "/users"))).toBe(true); // to pick people for events
     expect(await st(SA, "/users", { method: "POST", body: { username: `x-${stamp}`, password: PW, role: "EVENTS" } })).toBe(403);
     expect(await st(SA, `/users/${EV.id}`, { method: "PATCH", body: { role: "SALES" } })).toBe(403);
-    for (const f of [EV, HW, SL, KI, CA]) expect(await st(f, "/users")).toBe(403);
-    for (const path of ["/backups", "/alerts", "/storage/status", "/audit"]) {
+    expect(await st(SA, "/backups")).toBe(403);
+    for (const f of [EV, HW, SL, KI, CA]) { expect(await st(f, "/users")).toBe(403); expect(await st(f, "/backups")).toBe(403); }
+    for (const path of ["/alerts", "/storage/status", "/audit"]) {
       expect(ok(await st(SA, path)), path).toBe(true);
       for (const f of [EV, HW, SL, KI, CA]) expect(await st(f, path), path).toBe(403);
     }

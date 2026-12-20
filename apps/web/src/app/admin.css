@@ -564,3 +564,6 @@ html { scrollbar-color: color-mix(in srgb, var(--ink) 28%, transparent) transpar
   .bar .nav::-webkit-scrollbar { display: none; }
   .nav a { font-size: 12px; white-space: nowrap; }
 }
+
+/* remote control: the booth and station side cards */
+.remote-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }

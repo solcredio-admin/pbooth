@@ -65,7 +65,7 @@ export function kioskQueue() {
 }
 
 /** A photo into the outbox. Its id is fixed now, so every retry is the same photo to the server. */
-export async function enqueuePhoto(sessionId: string, blob: Blob, kind: "DESIGN" | "ORIGINAL", index: number) {
+export async function enqueuePhoto(sessionId: string, blob: Blob, kind: "DESIGN" | "ORIGINAL" | "BOOMERANG", index: number) {
   const bytes = await blob.arrayBuffer();
   const photoId = crypto.randomUUID();
   await kioskQueue().add("photo", sessionId, {
@@ -77,6 +77,18 @@ export async function enqueuePhoto(sessionId: string, blob: Blob, kind: "DESIGN"
 /** Print this session's design at one of the booth's stations, once the photo before it has arrived. */
 export async function enqueuePrint(sessionId: string, photoId: string, strip: boolean) {
   await kioskQueue().add("print", sessionId, { sessionId, photoId, strip }, undefined, `print-${sessionId}`);
+}
+
+// Offline voucher codes this kiosk has taken (as hashes), kept across reloads so none works twice here.
+let used: string[] | null = null;
+export async function usedVouchers() {
+  try { used ??= JSON.parse((await storeOf().getMeta("vouchers-used")) ?? "[]") as string[]; } catch { used ??= []; }
+  return used;
+}
+export async function useVoucher(hash: string) {
+  const list = await usedVouchers();
+  if (!list.includes(hash)) list.push(hash);
+  try { await storeOf().setMeta("vouchers-used", JSON.stringify(list.slice(-1000))); } catch { /* remembered until a reload */ }
 }
 
 // The last config this kiosk received, so it can start and keep serving guests while offline.

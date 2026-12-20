@@ -12,7 +12,7 @@ import { Allow } from "../auth/roles.js";
 const uuid = { schema: z.string().uuid() };
 const authorizeSchema = z.object({
   photoId: z.string().uuid(), sessionId: z.string().uuid(),
-  kind: z.enum(["ORIGINAL", "DESIGN"]), index: z.number().int().min(0).max(4),
+  kind: z.enum(["ORIGINAL", "BOOMERANG", "DESIGN"]), index: z.number().int().min(0).max(4),
   sha256: z.string().regex(/^[0-9a-f]{64}$/, "SHA-256 as 64 hex characters"),
   size: z.number().int().min(100),
   contentType: z.literal("image/jpeg"), // the booth always sends JPEG; the bytes are checked again later
@@ -76,8 +76,10 @@ export class EventPhotosController {
   /** ZIP of every processed design or original, streamed from the bucket. */
   @Get("export")
   async export(@Param("eventId", uuid) eventId: string, @Query({ schema: z.object({ kind: z.enum(["design", "original"]).default("design") }) }) q: { kind: "design" | "original" }, @Res() res: FastifyReply) {
+    const photos = await this.photos.prepareExportZip(eventId, q.kind === "design" ? "DESIGN" : "ORIGINAL");
+    res.hijack();
     res.raw.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="pbooth-${eventId.slice(0, 8)}-${q.kind}s.zip"`, "cache-control": "no-store" });
-    await this.photos.exportZip(eventId, q.kind === "design" ? "DESIGN" : "ORIGINAL", res.raw);
+    await this.photos.zip(photos, res.raw).catch(() => { res.raw.destroy(); });
   }
 }
 

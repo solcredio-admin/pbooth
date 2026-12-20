@@ -193,9 +193,10 @@ export class AlertsService implements OnModuleInit, OnModuleDestroy {
     return c;
   }
 
-  async setKinds(id: string, kinds: string[]) {
+  async setKinds(id: string, kinds: string[], actor: string, ip?: string) {
     const { count } = await this.db.alertChat.updateMany({ where: { id }, data: { kinds } });
     if (!count) throw notFound("Chat");
+    await this.audit.record({ actor, action: "alerts.chat.kinds", entityType: "alertChat", entityId: id, ip, metadata: { kinds } });
     return { kinds };
   }
 

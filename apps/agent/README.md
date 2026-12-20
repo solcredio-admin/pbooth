@@ -25,6 +25,12 @@ computer's OS and copy the one command shown. It installs Node.js 24 if needed, 
 from your pbooth server (`/agent.zip`, built with each release), enrolls the booth, starts it with
 the computer and lists the printers it sees. Running it again later updates the agent.
 
+From 0.6.0 on, the admin can also **restart and update** it (booth or station page). An update comes only from your
+own server, is checked against the hash it publishes, and goes into the state folder (`versions/`), never over the
+installed copy. If the new version hasn't checked in within 3 minutes, or crashes before that, the one before it is
+started again and the admin shows why. An update that needs new libraries says to run the installer. `run` is therefore
+two processes: a small supervisor and the agent.
+
 | | Command | Agent folder | Starts via |
 |---|---|---|---|
 | Windows (PowerShell as Administrator) | `install-agent.ps1` | `C:\pbooth-agent` | Task Scheduler, as SYSTEM, at startup |

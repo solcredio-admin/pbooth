@@ -6,6 +6,9 @@ import { SESSION_COOKIE } from "../auth/tokens.js";
 import { CONFIG, type Config } from "../config.js";
 
 const ADMINS = "admins";
+// Only roles that may view all booths and events receive global live broadcasts;
+// CASHIER and KIOSK accounts are scoped to specific events and must not receive all-booth updates.
+const GLOBAL_ROLES = new Set(["OWNER", "SUPER_ADMIN", "EVENTS", "BOOTHS", "SALES"]);
 
 const cookieValue = (header: string | undefined, name: string) =>
   header?.split(";").map((c) => c.trim().split("=")).find(([k]) => k === name)?.[1];
@@ -31,7 +34,7 @@ export class RealtimeGateway implements OnGatewayConnection {
       client.disconnect(true);
       return;
     }
-    await client.join(ADMINS);
+    if (GLOBAL_ROLES.has(admin.role)) await client.join(ADMINS);
   }
 
   /** Session counts for an event changed (a guest started or finished). */

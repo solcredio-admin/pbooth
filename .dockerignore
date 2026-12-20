@@ -8,3 +8,4 @@ apps/api/src/generated
 !.env.example
 **/test-results
 **/playwright-report
+graphify-out

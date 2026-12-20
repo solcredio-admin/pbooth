@@ -31,6 +31,11 @@ describe.skipIf(!url || !inject("s3") || !hasPgTools)("database backups (real pg
     await admin_db.query("DROP DATABASE IF EXISTS restore_check");
     await admin_db.query("CREATE DATABASE restore_check");
     await admin_db.end();
+    // a newer version's table is in the way: an older backup still has to go over it
+    const newer = new pg.Client({ connectionString: target.toString() });
+    await newer.connect();
+    await newer.query(`CREATE TABLE "Admin" (id int PRIMARY KEY); CREATE TABLE "Newer" (a int REFERENCES "Admin"(id));`);
+    await newer.end();
     await restoreDatabase(target.toString(), dump);
     const check = new pg.Client({ connectionString: target.toString() });
     await check.connect();
@@ -48,7 +53,20 @@ describe.skipIf(!url || !inject("s3") || !hasPgTools)("database backups (real pg
     expect(migrations.rows[0].n).toBeGreaterThan(5); // schema history came along, so migrate deploy keeps working
   });
 
+  it("the restore test restores the newest backup into a scratch database, removes it, and tells the owner", { timeout: 60_000 }, async () => {
+    const admin = await login("10.0.9.2");
+    const r = await call("/backups/drill", { method: "POST", cookie: admin, ip: "10.0.9.2" });
+    expect(r.body).toMatchObject({ ok: true, events: expect.any(Number), sessions: expect.any(Number) });
+    expect((await call("/backups", { cookie: admin, ip: "10.0.9.2" })).body.drill).toMatchObject({ ok: true, events: r.body.events });
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    expect((await db.query(`SELECT 1 FROM pg_database WHERE datname = 'pbooth_drill'`)).rows).toEqual([]);
+    expect((await db.query(`SELECT text FROM "Alert" WHERE key = $1`, [`drill:${r.body.key}`])).rows[0].text).toContain("passed");
+    await db.end();
+  });
+
   it("is admin-only", async () => {
+    expect((await call("/backups/drill", { method: "POST" })).status).toBe(401);
     expect((await call("/backups", { method: "POST" })).status).toBe(401);
     expect((await call("/backups")).status).toBe(401);
   });

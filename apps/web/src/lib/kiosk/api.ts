@@ -10,24 +10,27 @@ export interface KioskConfig {
   // where prints go: direct = the first station is on this booth's own computer; here = its name
   printing?: { direct: boolean; stations: number; here: string | null };
   heartbeatIntervalSeconds: number;
+  paused?: boolean; // "Be right back" until the admin resumes it
   staffMenu?: boolean; // a PIN is set: the hidden staff menu exists
   event: null | {
     id: string; name: string; timeZone: string; startsAt: string; endsAt: string;
     // self-service locations: a paid session needs a voucher (QR payment comes later); free mode skips it
-    selfService?: { priceCentavos: number; currency: string; freeSessions: boolean; vouchers?: boolean; qr?: boolean } | null;
-    guest: null | { welcomeTitle: string; welcomeMessage: string; primaryColor: string; accentColor: string; countdownSeconds: number; shotsPerSession: number; captureIntervalSeconds: number; previewSeconds?: number; printEnabled: boolean; printCopies: number; galleryEnabled: boolean; saveOriginals: boolean;
+    selfService?: { priceCentavos: number; currency: string; freeSessions: boolean; vouchers?: boolean; qr?: boolean;
+      offlineVouchers?: { hash: string; expiresAt: string | null }[] } | null; // codes bound to this booth, checkable without internet
+    guest: null | { welcomeTitle: string; welcomeMessage: string; primaryColor: string; accentColor: string; countdownSeconds: number; shotsPerSession: number; captureIntervalSeconds: number; previewSeconds?: number; printEnabled: boolean; printCopies: number; galleryEnabled: boolean; saveOriginals: boolean; boomerang?: boolean;
       template: { layout: "landscape" | "strip" | "grid"; footerText: string; showDate: boolean; logo?: Logo | null; frames?: Record<string, string>; pattern?: Pattern; frameStyle?: FrameStyle; photoStyle?: PhotoStyle; fontStyle?: FontStyle } };
   };
 }
 
 export type KioskResult<T> = { ok: true; data: T } | { ok: false; status: number; code?: string; message: string; details?: unknown };
 
-export async function kioskFetch<T>(method: string, path: string, body?: unknown): Promise<KioskResult<T>> {
+export async function kioskFetch<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<KioskResult<T>> {
   try {
     const res = await fetch(`/api/v1${path}`, {
       method, credentials: "same-origin", cache: "no-store",
       headers: body === undefined ? {} : { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
     });
     const json = await res.json().catch(() => null);
     if (res.ok) return { ok: true, data: json as T };

@@ -6,9 +6,9 @@ export interface RunResult { code: number | null; stdout: string; stderr: string
  * Runs a program with arguments (never through a shell, so no quoting or injection problems)
  * and a timeout. Throws only if the program can't be started (e.g. not installed).
  */
-export function run(cmd: string, args: string[], opts: { timeoutMs?: number; input?: string } = {}): Promise<RunResult> {
+export function run(cmd: string, args: string[], opts: { timeoutMs?: number; input?: string; cwd?: string } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { windowsHide: true });
+    const p = spawn(cmd, args, { windowsHide: true, cwd: opts.cwd });
     let stdout = "", stderr = "";
     const t = setTimeout(() => p.kill("SIGKILL"), opts.timeoutMs ?? 30_000);
     p.stdout.on("data", (d) => (stdout += d));
