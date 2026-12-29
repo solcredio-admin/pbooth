@@ -66,6 +66,8 @@ test("a guest's print goes to a station in another room", async ({ browser }) =>
   await report(job.id, job.attempt, "DONE");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/st-kiosk.png` });
   // print it again from the gallery: a popup with the stations that are on
+  // (once its photo is ready: the page doesn't refresh by itself)
+  await expect.poll(async () => (await (await admin.get(`/api/v1/events/${event.id}/photos`)).json()).counts.PROCESSED ?? 0, { timeout: 30_000 }).toBe(1);
   await adminPage.goto(`/events/${event.id}/gallery`);
   await expect(adminPage.locator(".sessions img").first()).toBeVisible({ timeout: 30_000 });
   await poll();

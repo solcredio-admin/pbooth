@@ -85,6 +85,10 @@ export class EventsService {
     if ((body.acceptVouchers ?? current.acceptVouchers) === false && (body.acceptQr ?? current.acceptQr) === false) {
       throw new ApiError(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Allow vouchers, QR payment or both");
     }
+    // The type decides when photos are deleted and whether sales are listed: changing it later could wipe both.
+    if (body.kind && body.kind !== current.kind && ((await this.db.session.count({ where: { eventId: id } })) || (await this.db.payment.count({ where: { eventId: id } })))) {
+      throw new ApiError(HttpStatus.CONFLICT, "EVENT_HAS_SESSIONS", "The event type can't change once guests have used it. Make a new event instead");
+    }
     const { date, startTime, endTime, timeZone, config, ...rest } = body;
     const times = date && startTime && endTime && timeZone ? { timeZone, ...eventWindow(date, startTime, endTime, timeZone) } : {};
     const e = await this.db.event.update({

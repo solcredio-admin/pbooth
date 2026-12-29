@@ -18,6 +18,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareUpdate, readVersion, RESTART, writeVersion } from "./supervisor.js";
 import { AGENT_VERSION } from "./version.js";
+import { removeOld } from "./paths.js";
 
 export { AGENT_VERSION };
 const STATION_POLL_MS = 2000;
@@ -84,6 +85,9 @@ export async function runAgent(store: Store, dir: string, port: number) {
 
   const queue = new PrintQueue(store, () => printer, join(dir, "prints"), () => beatNow());
   queue.start();
+  const tidy = () => void removeOld([join(dir, "photos"), join(dir, "prints")]).catch((e) => log(`clean-up: ${(e as Error).message}`));
+  tidy();
+  setInterval(tidy, 86_400_000).unref();
 
   // ---------- orders from the admin: restart, update ----------
   const started = readVersion(dir);

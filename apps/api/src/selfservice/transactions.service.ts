@@ -17,6 +17,7 @@ export const transactionsSchema = z.object({
 export type TransactionsQuery = z.infer<typeof transactionsSchema>;
 const PAGE = 50;
 const MAX_CSV = 20_000;
+const soldAt = (p: { paidAt: Date | null; createdAt: Date }) => p.paidAt ?? p.createdAt;
 const HOME_TZ = "Asia/Manila"; // all locations together: days on this clock (one event alone uses its own)
 
 @Injectable()
@@ -28,10 +29,12 @@ export class TransactionsService {
     const tz = q.eventId ? (await this.db.event.findFirst({ where: { id: q.eventId, ...mine }, select: { timeZone: true } }))?.timeZone ?? HOME_TZ : HOME_TZ;
     const next = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
     const code = q.q ? normalizeEnrollmentCode(q.q) : "";
+    // a sale counts on the day it was paid (as in revenue), not when a kiosk that was offline sent it
+    const range = { ...(q.from ? { gte: wallTimeToUtc(q.from, "00:00", tz) } : {}), ...(q.to ? { lt: wallTimeToUtc(next(q.to), "00:00", tz) } : {}) };
     return {
       event: mine, ...(q.eventId ? { eventId: q.eventId } : {}), ...(q.boothId ? { boothId: q.boothId } : {}), ...(q.method ? { method: q.method } : {}),
       ...(q.status === "ALL" ? {} : { status: q.status ?? { in: ["PAID", "REFUNDED"] } }),
-      ...(q.from || q.to ? { createdAt: { ...(q.from ? { gte: wallTimeToUtc(q.from, "00:00", tz) } : {}), ...(q.to ? { lt: wallTimeToUtc(next(q.to), "00:00", tz) } : {}) } } : {}),
+      ...(q.from || q.to ? { AND: [{ OR: [{ paidAt: range }, { paidAt: null, createdAt: range }] }] } : {}),
       ...(q.q ? { OR: [{ reference: { contains: code.length > 4 ? `${code.slice(0, 4)}-${code.slice(4)}` : code } }, { voucher: { hint: code } }, { providerRef: q.q }] } : {}),
     };
   }
@@ -61,7 +64,7 @@ export class TransactionsService {
       },
       booths: [...booths].map(([id, name]) => ({ id, name })),
       items: rows.map((p) => ({
-        id: p.id, createdAt: p.createdAt, reference: p.reference, event: p.event.name, timeZone: p.event.timeZone, booth: p.boothId ? booths.get(p.boothId) ?? "Deleted booth" : null,
+        id: p.id, at: soldAt(p), reference: p.reference, event: p.event.name, timeZone: p.event.timeZone, booth: p.boothId ? booths.get(p.boothId) ?? "Deleted booth" : null,
         method: p.method, status: p.status, amountCentavos: p.amountCentavos, currency: p.currency, voucherHint: p.voucher?.hint ?? null, providerRef: p.providerRef,
       })),
     };
@@ -75,7 +78,7 @@ export class TransactionsService {
     if (q.daily) {
       const days = new Map<string, { event: string; sessions: number; paid: number; refunds: number; share: number }>();
       for (const p of rows) {
-        const k = `${utcToWallTime(p.createdAt, p.event.timeZone).date}|${p.eventId}`;
+        const k = `${utcToWallTime(soldAt(p), p.event.timeZone).date}|${p.eventId}`;
         const d = days.get(k) ?? { event: p.event.name, sessions: 0, paid: 0, refunds: 0, share: 0 };
         if (p.status === "PAID") { d.sessions++; d.paid += p.amountCentavos; d.share += (p.amountCentavos * (p.event.partnerSharePercent ?? 0)) / 100; }
         if (p.status === "REFUNDED") d.refunds += p.amountCentavos;
@@ -84,7 +87,7 @@ export class TransactionsService {
       return csv([["Date", "Location", "Sessions", "Gross", "Refunds", "Net", "Venue share"], ...[...days].sort().map(([k, d]) => [k.split("|")[0], d.event, d.sessions, peso(d.paid + d.refunds), peso(d.refunds), peso(d.paid), peso(Math.round(d.share))])]);
     }
     return csv([["Date", "Time", "Reference", "Location", "Booth", "Method", "Status", "Amount", "Currency", "Refunded", "Venue share", "Voucher", "PayMongo id", "Session"], ...rows.map((p) => {
-      const t = utcToWallTime(p.createdAt, p.event.timeZone);
+      const t = utcToWallTime(soldAt(p), p.event.timeZone);
       return [t.date, t.time, p.reference, p.event.name, p.boothId ? booths.get(p.boothId) ?? "Deleted booth" : "", p.method, p.status, peso(p.amountCentavos), p.currency, p.status === "REFUNDED" ? peso(p.amountCentavos) : 0,
         p.status === "PAID" ? peso(Math.round((p.amountCentavos * (p.event.partnerSharePercent ?? 0)) / 100)) : 0, p.voucher ? `…${p.voucher.hint}` : "", p.providerRef ?? "", p.sessionId ?? ""];
     })]);

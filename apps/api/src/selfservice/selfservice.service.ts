@@ -26,6 +26,8 @@ const voucherSelect = {
   createdBy: { select: { username: true } }, booth: { select: { name: true } },
 } as const;
 
+const LATE_MS = 60_000; // a QR payment may still settle this long after the QR ran out
+
 /**
  * Self-service events: vouchers (made in the event's Vouchers tab, redeemed at its booth) and the
  * money they bring in. Vouchers only ever work on their own event.
@@ -159,7 +161,8 @@ export class SelfServiceService {
     const e = await this.db.event.findUniqueOrThrow({ where: { id: eventId } });
     if (e.kind !== "SELF_SERVICE") return;
     if (e.freeSessions) {
-      await this.db.payment.create({ data: { eventId, boothId, sessionId, reference: newEnrollmentCode(), method: "FREE", status: "PAID", amountCentavos: 0, currency: e.currency, paidAt: new Date() } });
+      // skipDuplicates: the server may have died after this and before the session was saved; the kiosk sends it again
+      await this.db.payment.createMany({ data: { eventId, boothId, sessionId, reference: newEnrollmentCode(), method: "FREE", status: "PAID", amountCentavos: 0, currency: e.currency, paidAt: new Date() }, skipDuplicates: true });
       return;
     }
     const required = () => new ApiError(HttpStatus.PAYMENT_REQUIRED, "PAYMENT_REQUIRED", "This session hasn't been paid for");
@@ -216,7 +219,9 @@ export class SelfServiceService {
   async qrStatus(boothId: string, paymentId: string) {
     const p = await this.db.payment.findFirst({ where: { id: paymentId, boothId, method: "QR" } });
     if (!p) throw notFound("Payment");
-    return { status: await this.confirm(p) };
+    const status = await this.confirm(p);
+    // the booth stops waiting at once; the payment itself stays open a little longer (confirm)
+    return { status: status === "PENDING" && p.expiresAt && p.expiresAt < new Date() ? "EXPIRED" : status };
   }
 
   /** PayMongo's webhook: only a hint to re-check that intent with PayMongo; the body is never trusted. */
@@ -233,27 +238,33 @@ export class SelfServiceService {
   async settleStale() {
     const now = Date.now();
     const stale = await this.db.payment.findMany({
-      where: { method: "QR", status: "PENDING", expiresAt: { lt: new Date(now - 60_000), gt: new Date(now - 86_400_000) } }, take: 20, orderBy: { createdAt: "asc" },
+      where: { method: "QR", status: "PENDING", expiresAt: { lt: new Date(now - LATE_MS), gt: new Date(now - 86_400_000) } }, take: 20, orderBy: { createdAt: "asc" },
     });
     for (const p of stale) await this.confirm(p).catch(() => undefined); // PayMongo down: next time
   }
 
-  /** The one place a QR payment becomes PAID: PayMongo says succeeded, for exactly our amount. */
+  /**
+   * The one place a QR payment becomes PAID: PayMongo says succeeded, for exactly our amount.
+   * A payment can settle just after its QR ran out, so it stays PENDING for LATE_MS more, and even an
+   * EXPIRED one is checked again when PayMongo reports it. No session starts, so it's flagged for a refund.
+   */
   private async confirm(p: { id: string; status: string; providerRef: string | null; amountCentavos: number; currency: string; expiresAt: Date | null }) {
-    if (p.status !== "PENDING" || !p.providerRef) return p.status;
+    if ((p.status !== "PENDING" && p.status !== "EXPIRED") || !p.providerRef) return p.status;
+    const open = { id: p.id, status: { in: ["PENDING" as const, "EXPIRED" as const] } };
     const st = await this.paymongo.status(p.providerRef);
     if (st.status === "succeeded" && st.amount === p.amountCentavos && st.currency === p.currency) {
-      await this.db.payment.updateMany({ where: { id: p.id, status: "PENDING" }, data: { status: "PAID", paidAt: new Date() } });
+      await this.db.payment.updateMany({ where: open, data: { status: "PAID", paidAt: new Date() } });
       await this.audit.record({ actor: "paymongo", action: "payment.paid", entityType: "payment", entityId: p.id, metadata: { amount: st.amount } });
       return "PAID";
     }
     if (st.status === "succeeded") {
       // paid, but not the amount we asked for: never unlock a session; flag it for the owner
-      await this.db.payment.updateMany({ where: { id: p.id, status: "PENDING" }, data: { status: "FAILED" } });
+      await this.db.payment.updateMany({ where: open, data: { status: "FAILED" } });
       await this.audit.record({ actor: "paymongo", action: "payment.amount_mismatch", entityType: "payment", entityId: p.id, metadata: { expected: p.amountCentavos, got: st.amount, currency: st.currency } });
       return "FAILED";
     }
-    if (p.expiresAt && p.expiresAt < new Date()) {
+    if (p.status === "EXPIRED") return "EXPIRED";
+    if (p.expiresAt && p.expiresAt.getTime() < Date.now() - LATE_MS) {
       await this.db.payment.updateMany({ where: { id: p.id, status: "PENDING" }, data: { status: "EXPIRED" } });
       return "EXPIRED";
     }

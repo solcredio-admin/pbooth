@@ -12,7 +12,7 @@ export interface QueueItem {
   blob?: Blob;           // photo bytes (IndexedDB stores Blobs natively)
   attempts: number;
   nextAt: number;        // don't try again before this time (back-off)
-  failed?: string;       // gave up: kept so the operator/admin can see it
+  failed?: string;       // gave up: kept so the operator/admin can see it (and tried again after a reload)
 }
 
 export interface QueueStore {
@@ -30,6 +30,7 @@ export type Sender = (item: QueueItem) => Promise<Outcome>;
 export interface QueueStatus { pending: number; failed: number; lastSyncAt: string | null; online: boolean }
 
 const MAX_BACKOFF = 60_000;
+const KEEP_FAILED_MS = 7 * 86_400_000;
 const LIMITED_TRIES = 40; // for "retry, but not forever" (e.g. a photo whose session never arrives)
 
 export class SyncQueue {
@@ -70,8 +71,16 @@ export class SyncQueue {
 
   private async runOnce() {
     {
-      const items = (await this.store.all()).filter((i) => !i.failed).sort((a, b) => a.seq - b.seq);
+      const all = await this.store.all();
+      // The server refused these sessions, so it will never take what belongs to them.
+      const refused = new Set(all.filter((i) => i.failed && i.kind === "session-start").map((i) => i.sessionId));
+      const items = all.filter((i) => !i.failed).sort((a, b) => a.seq - b.seq);
       for (const item of items) {
+        if (refused.has(item.sessionId)) { // out of the way of the next guest, photo bytes and all
+          await this.store.put({ ...item, failed: "Its session was refused" });
+          this.changed();
+          continue;
+        }
         if (item.nextAt > this.now()) break;
         let outcome: Outcome;
         try { outcome = await this.send(item); } catch { outcome = { retry: true }; }
@@ -80,7 +89,9 @@ export class SyncQueue {
           await this.store.setMeta("lastSyncAt", new Date(this.now()).toISOString());
           this.online = true;
         } else if ("fatal" in outcome || (outcome.limited && item.attempts + 1 >= LIMITED_TRIES)) {
-          await this.store.put({ ...item, attempts: item.attempts + 1, failed: "fatal" in outcome ? outcome.fatal : "Gave up after many tries", blob: undefined });
+          // a refused photo is no use; one that only ran out of tries may still get through later
+          await this.store.put({ ...item, attempts: item.attempts + 1, failed: "fatal" in outcome ? outcome.fatal : "Gave up after many tries", blob: "fatal" in outcome ? undefined : item.blob });
+          if (item.kind === "session-start") refused.add(item.sessionId);
           this.online = true;
         } else {
           const attempts = item.attempts + 1;
@@ -98,6 +109,20 @@ export class SyncQueue {
   async wake() {
     for (const i of await this.store.all()) if (!i.failed && i.nextAt > this.now()) await this.store.put({ ...i, nextAt: 0 });
     await this.pump();
+  }
+
+  /**
+   * After a reload: what failed gets another chance (the booth may be back on its event), for a week.
+   * Not prints: nobody expects paper to come out days later.
+   */
+  async retryFailed() {
+    const failed = (await this.store.all()).filter((i) => i.failed);
+    const worth = new Set(failed.filter((i) => i.blob).map((i) => i.sessionId)); // photos still here to save
+    for (const i of failed) {
+      if (i.seq / 1000 < this.now() - KEEP_FAILED_MS) await this.store.remove(i.id);
+      else if (worth.has(i.sessionId) && (i.blob || i.kind.startsWith("session"))) await this.store.put({ ...i, failed: undefined, attempts: 0, nextAt: 0 });
+    }
+    this.changed();
   }
 
   async status(): Promise<QueueStatus> {

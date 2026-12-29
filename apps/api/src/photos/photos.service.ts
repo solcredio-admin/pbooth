@@ -12,7 +12,8 @@ import { boomerang, fileOf } from "./boomerang.js";
 import type { PhotoKind } from "../generated/prisma/client.js";
 
 const WORK_MS = 2000;
-const MAX_ATTEMPTS = 3;
+const MAX_ATTEMPTS = 6;
+const RETRY_MS = 60_000; // 1, 2, 3… minutes between tries: a storage outage of about 15 minutes loses nothing
 const MAX_PIXELS = 12000;
 
 export const newGalleryToken = () => randomBytes(32).toString("base64url");
@@ -103,7 +104,7 @@ export class PhotosService implements OnModuleInit, OnModuleDestroy {
       // A restart mid-processing leaves photos in PROCESSING: put them back in line.
       await this.db.photo.updateMany({ where: { status: "PROCESSING", uploadedAt: { lt: new Date(Date.now() - 5 * 60_000) } }, data: { status: "UPLOADED" } });
       for (;;) {
-        const next = await this.db.photo.findFirst({ where: { status: "UPLOADED" }, orderBy: { uploadedAt: "asc" } });
+        const next = await this.db.photo.findFirst({ where: { status: "UPLOADED", uploadedAt: { lte: new Date() } }, orderBy: { uploadedAt: "asc" } });
         if (!next) break;
         const claimed = await this.db.photo.updateMany({ where: { id: next.id, status: "UPLOADED" }, data: { status: "PROCESSING", attempts: { increment: 1 } } });
         if (claimed.count) await this.process(next.id);
@@ -135,18 +136,24 @@ export class PhotosService implements OnModuleInit, OnModuleDestroy {
         const gifKey = p.key.replace(/\.jpg$/, ".gif");
         await this.storage.put(thumbKey, loop.still, "image/jpeg");
         await this.storage.put(gifKey, loop.gif, "image/gif");
-        await this.db.photo.update({ where: { id }, data: { status: "PROCESSED", width: loop.width, height: loop.height, thumbKey, previewKey: gifKey, processedAt: new Date(), error: null } });
-        return;
+        return await this.processed(id, { width: loop.width, height: loop.height, thumbKey, previewKey: gifKey });
       }
       const base = sharp(buf).rotate(); // honour camera orientation
       await this.storage.put(thumbKey, await base.clone().resize(480, 480, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 78, mozjpeg: true }).toBuffer(), "image/jpeg");
       await this.storage.put(previewKey, await base.clone().resize(1600, 1600, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85, mozjpeg: true }).toBuffer(), "image/jpeg");
-      await this.db.photo.update({ where: { id }, data: { status: "PROCESSED", width: meta.width, height: meta.height, thumbKey, previewKey, processedAt: new Date(), error: null } });
+      await this.processed(id, { width: meta.width, height: meta.height, thumbKey, previewKey });
     } catch (e) {
-      const fatal = e instanceof Fatal || p.attempts + 1 >= MAX_ATTEMPTS;
-      await this.db.photo.update({ where: { id }, data: { status: fatal ? "FAILED" : "UPLOADED", error: (e as Error).message } });
+      const fatal = e instanceof Fatal || p.attempts >= MAX_ATTEMPTS; // this try is already counted
+      // a later uploadedAt holds the photo back until its next try
+      await this.db.photo.updateMany({ where: { id, status: "PROCESSING" }, data: { status: fatal ? "FAILED" : "UPLOADED", error: (e as Error).message, ...(fatal ? {} : { uploadedAt: new Date(Date.now() + p.attempts * RETRY_MS) }) } });
       this.log.warn(`photo ${id}: ${(e as Error).message}${fatal ? "" : " (will retry)"}`);
     }
+  }
+
+  /** Only if it's still being processed: one deleted meanwhile stays deleted, and so do the files just made. */
+  private async processed(id: string, data: { width: number; height: number; thumbKey: string; previewKey: string }) {
+    const { count } = await this.db.photo.updateMany({ where: { id, status: "PROCESSING" }, data: { ...data, status: "PROCESSED", processedAt: new Date(), error: null } });
+    if (!count) await this.storage.delete([data.thumbKey, data.previewKey]);
   }
 
   // ---------- admin ----------
@@ -199,6 +206,9 @@ export class PhotosService implements OnModuleInit, OnModuleDestroy {
     if (!photos.length) return { deleted: 0 };
     if (this.storage.enabled) await this.storage.delete(photos.flatMap((p) => [p.key, p.thumbKey, p.previewKey].filter((k): k is string => !!k)));
     await this.db.photo.updateMany({ where: { id: { in: photos.map((p) => p.id) } }, data: { status: "DELETED", thumbKey: null, previewKey: null } });
+    // one that finished processing in between had made its small versions by now
+    const late = photos.filter((p) => p.status !== "PROCESSED").flatMap((p) => ["-thumb.jpg", "-preview.jpg", ".gif"].map((end) => p.key.replace(/\.jpg$/, end)));
+    if (this.storage.enabled) await this.storage.delete(late);
     await this.audit.record({ actor, action: "photos.delete", entityType: where.eventId ? "event" : "photo", entityId: where.eventId ?? where.id ?? where.sessionId, metadata: { count: photos.length, reason } });
     return { deleted: photos.length };
   }
@@ -245,12 +255,6 @@ export class PhotosService implements OnModuleInit, OnModuleDestroy {
     const event = await this.db.event.findUnique({ where: { id: eventId }, select: { name: true } });
     if (!event) throw notFound("Event");
     return this.db.photo.findMany({ where: { eventId, kind, status: "PROCESSED" }, orderBy: [{ createdAt: "asc" }, { index: "asc" }] });
-  }
-
-  /** Streams a ZIP of the event's designs or originals straight from the bucket. */
-  async exportZip(eventId: string, kind: PhotoKind, out: Writable) {
-    const photos = await this.prepareExportZip(eventId, kind);
-    return this.zip(photos, out);
   }
 
   /** Streams these photos as a ZIP. A photo that's missing from the bucket is skipped, not the whole download. */

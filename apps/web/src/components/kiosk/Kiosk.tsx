@@ -24,6 +24,7 @@ type Screen =
   | "loading" | "unpaired" | "wrong-booth" | "idle" | "paused" | "agent" | "camera"
   | "welcome" | "help" | "pay" | "choose" | "ready" | "countdown" | "composing" | "review" | "done";
 
+const CAMERA_TRIES = 3; // failed photos in a row before the kiosk stops trying by itself
 const INACTIVITY_MS = 60_000; // a guest who walks away mid-session
 const DONE_RESET_S = 20;      // the thank-you screen clears itself
 const DONE_RESET_QR_S = 35;   // longer when there's a QR code to scan
@@ -99,6 +100,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   const [flash, setFlash] = useState(false);
   const [doneLeft, setDoneLeft] = useState(DONE_RESET_S);
   const [captureError, setCaptureError] = useState("");
+  const [cameraFails, setCameraFails] = useState(0);
   // Self-service guests choose their number of photos and layout after paying, and the design after
   // shooting; managed events use the event's own settings.
   const [choice, setChoice] = useState<{ shots: number; layout: Layout | null } | null>(null);
@@ -299,7 +301,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
     shotsRef.current.forEach((x) => URL.revokeObjectURL(x.url));
     if (designRef.current) URL.revokeObjectURL(designRef.current.url);
     session.current = null;
-    setShots([]); setDesign(null); setRedo(null); setPeek(null); setCaptureError(""); setPrinting(false); setQr(null); setSaving(null);
+    setShots([]); setDesign(null); setRedo(null); setPeek(null); setCaptureError(""); setCameraFails(0); setPrinting(false); setQr(null); setSaving(null);
     setChoice(null); setLook(null); setReference(null);
     history.replaceState(null, "", `/kiosk/${boothCode}`);
     setScreen("loading"); // the resting-screen effect picks welcome / idle / camera
@@ -360,7 +362,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   };
   useEffect(() => {
     if (screen !== "pay" || !payQr) return;
-    let busy = false;
+    let busy = false, over = false;
     const tick = async () => {
       const left = Math.max(0, Math.ceil((payQr.expiresAt - Date.now()) / 1000));
       setQrLeft(left);
@@ -368,19 +370,21 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
       busy = true;
       const r = await kioskFetch<{ status: string }>("GET", `/kiosk/payments/${payQr.paymentId}`);
       busy = false;
+      if (over) return; // cancelled meanwhile: a payment that came through is flagged for a refund
       const st = r.ok ? r.data.status : left > 0 ? "PENDING" : "EXPIRED";
       if (st === "PAID") { setPayQr(null); startSession(payQr.paymentId, payQr.reference); }
       else if (st !== "PENDING") { setPayQr(null); setPayError(st === "EXPIRED" ? "That QR code expired. Tap Scan to pay for a new one." : "That payment didn't go through. Please ask the staff for help."); }
     };
     void tick();
     const t = setInterval(() => void tick(), 2000);
-    return () => clearInterval(t);
+    return () => { over = true; clearInterval(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- startSession is recreated each render; the QR is what matters
   }, [screen, payQr]);
 
   const shoot = useCallback(() => {
     setCaptureError("");
     setCount(guest?.countdownSeconds ?? 3);
+    setReadyLeft(READY_SECONDS); // or the next "ready" screen finds it at 0 and shoots at once
     setScreen("countdown");
   }, [guest?.countdownSeconds]);
 
@@ -483,6 +487,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
         const list = [...shotsRef.current];
         if (redo !== null) { URL.revokeObjectURL(list[redo].url); list[redo] = shot; } else list.push(shot);
         setShots(list);
+        setCameraFails(0);
         setRedo(null);
         done = list;
         if (showPeek) {
@@ -491,7 +496,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
           next();
         } else compose(list);
       })
-      .catch(() => { if (!cancelled) { setCaptureError("The camera didn't take that one. Let's try again."); setRedo(null); setScreen("ready"); } });
+      .catch(() => { if (!cancelled) { setCaptureError("The camera didn't take that one. Let's try again."); setCameraFails((n) => n + 1); setRedo(null); setScreen("ready"); } });
     return () => { cancelled = true; };
   }, [screen, count]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -620,23 +625,26 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   };
   approveRef.current = approve;
 
+  const cameraStuck = cameraFails >= CAMERA_TRIES;
   // The instructions screen counts down and starts the photos itself (also after a failed capture).
   useEffect(() => {
     if (screen !== "ready") return;
     setReadyLeft(READY_SECONDS);
+    if (cameraStuck) return; // no more by itself: the guest taps, or walks away and the booth resets
     const t = setInterval(() => setReadyLeft((n) => n - 1), 1000);
     return () => clearInterval(t);
-  }, [screen]);
+  }, [screen, cameraStuck]);
   useEffect(() => { if (screen === "ready" && readyLeft <= 0) shoot(); }, [screen, readyLeft, shoot]);
 
   // Walked away? Abandon the session after a minute of no touches (never during the countdown).
   useEffect(() => {
     if (screen !== "ready" && screen !== "pay" && screen !== "help") return; // review saves itself after a minute instead
+    if (screen === "pay" && payQr) return; // the guest is busy on their phone; the QR runs out by itself
     let t = setTimeout(() => reset("ABANDONED"), INACTIVITY_MS);
     const poke = () => { clearTimeout(t); t = setTimeout(() => reset("ABANDONED"), INACTIVITY_MS); };
     window.addEventListener("pointerdown", poke);
     return () => { clearTimeout(t); window.removeEventListener("pointerdown", poke); };
-  }, [screen, reset]);
+  }, [screen, reset, payQr]);
 
   useEffect(() => {
     if (screen !== "done") return;
@@ -833,15 +841,15 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
         // Priority, top to bottom: what's happening, how long until it starts, what to do, the fine print.
         <div className="k-panel k-ready">
           <p className="k-cap k-eyebrow">{needed > 1 ? `${needed} photos in a row` : "One photo"}</p>
-          <h1 className="k-title">Get ready.</h1>
-          <p className="k-ready-count" aria-live="polite"><span>Starting in</span> <b>{Math.max(0, readyLeft)}</b></p>
+          <h1 className="k-title">{cameraStuck ? "The camera isn't working." : "Get ready."}</h1>
+          {!cameraStuck && <p className="k-ready-count" aria-live="polite"><span>Starting in</span> <b>{Math.max(0, readyLeft)}</b></p>}
           <p className="k-text">
             {(guest?.countdownSeconds ?? 3) > 0 ? <>A <b>{guest?.countdownSeconds ?? 3}-second</b> countdown, then snap.</> : <>We snap right away.</>}
             {needed > 1 ? <> You&apos;ll see each photo for a moment before the next one. <b>Change poses between shots!</b></> : <> Look at the camera.</>}
           </p>
-          {captureError && <p className="k-error" role="alert">{captureError}</p>}
+          {captureError && <p className="k-error" role="alert">{cameraStuck ? "Please ask the staff for help, or try once more." : captureError}</p>}
           <div className="k-actions">
-            <button className="k-btn big" type="button" onClick={shoot}>Start now</button>
+            <button className="k-btn big" type="button" onClick={shoot}>{cameraStuck ? "Try again" : "Start now"}</button>
             <button className="k-btn ghost" type="button" onClick={() => reset("ABANDONED")}>Cancel</button>
           </div>
           {config?.storage && (

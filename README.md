@@ -19,7 +19,7 @@ QR galleries and the offline upload queue come in later phases
 apps/api   NestJS 12 + Fastify REST API (/api/v1), Prisma 7 + PostgreSQL, admin CLI
 apps/web   Next.js 16 admin app, shader-glass design (WebGL gradient, liquid-metal intro), kiosk
 apps/agent Booth computer agent: gPhoto2 DSLR, CUPS/Windows printing, local API (see its README)
-infra/     container entrypoint, dev database, Veldora Caddy snippet
+infra/     container entrypoint, dev database
 tools/     simulate-booth.mjs: a SIMULATED booth for development and staging
 ```
 

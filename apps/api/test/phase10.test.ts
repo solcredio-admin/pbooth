@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
 import { describe, expect, inject, it } from "vitest";
 import { base, call, login, newEvent } from "./helpers.js";
 
@@ -175,6 +176,52 @@ describe.skipIf(!url)("phase 10: references, help and refunds, alerts, transacti
     expect(full.text).toContain(a.reference);
     expect((await get("&daily=1")).text).toMatch(/,1,300,150,150,30\r\n$/);
     expect((await call(`/transactions/export.csv`, { ip: "10.0.40.8" }).catch(() => ({ status: 401 }))).status).toBe(401);
+  }, 30_000);
+
+  it("a QR paid just after it ran out is still recorded, flagged for a refund, and starts no session", async () => {
+    const c = await cafe("10.0.40.10");
+    const q = (await c.K("/kiosk/payments/qr", { method: "POST" })).body as { paymentId: string; reference: string };
+    const intent = await latest();
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    const state = async () => (await db.query(`SELECT status FROM "Payment" WHERE id = $1`, [q.paymentId])).rows[0].status;
+    await db.query(`UPDATE "Payment" SET "expiresAt" = now() - interval '5 seconds' WHERE id = $1`, [q.paymentId]);
+    expect((await c.K(`/kiosk/payments/${q.paymentId}`)).body.status).toBe("EXPIRED"); // the guest is told at once
+    expect(await state()).toBe("PENDING"); // but it isn't written off yet
+    await db.query(`UPDATE "Payment" SET status = 'EXPIRED', "expiresAt" = now() - interval '5 minutes' WHERE id = $1`, [q.paymentId]);
+    await fetch(`${inject("paymongo")}/test/pay/${intent}`, { method: "POST", headers: auth });
+    await call("/payments/paymongo/webhook", { method: "POST", body: { data: { attributes: { type: "payment.paid", data: { id: "pay_x", attributes: { payment_intent_id: intent } } } } } });
+    expect(await state()).toBe("PAID");
+    await db.end();
+    const [r] = await until(() => c.requests(), (x) => x.length > 0, 25_000);
+    expect(r).toMatchObject({ status: "OPEN", payment: { reference: q.reference } });
+  }, 45_000);
+
+  it("a free session sent again after a crash halfway goes through; a used event can't change type", async () => {
+    const c = await cafe("10.0.40.11", { freeSessions: true });
+    const body = { id: randomUUID(), galleryToken: randomBytes(32).toString("base64url") };
+    expect((await c.K("/sessions", { method: "POST", body })).status).toBe(201);
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    await db.query(`DELETE FROM "Session" WHERE id = $1`, [body.id]); // as if the server died after the payment was saved
+    expect((await c.K("/sessions", { method: "POST", body })).status).toBe(201);
+    expect((await db.query(`SELECT count(*)::int AS n FROM "Payment" WHERE "sessionId" = $1`, [body.id])).rows[0].n).toBe(1);
+    await db.end();
+    expect((await c.O(`/events/${c.ev.id}`, { method: "PATCH", body: { kind: "MANAGED" } })).body.error.code).toBe("EVENT_HAS_SESSIONS");
+    expect((await c.O(`/events/${c.ev.id}`, { method: "PATCH", body: { kind: "SELF_SERVICE", venueName: "Same type" } })).status).toBe(200);
+  }, 30_000);
+
+  it("a sale that arrives late counts on the day it was paid", async () => {
+    const c = await cafe("10.0.40.12");
+    const p = await c.voucher();
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    await db.query(`UPDATE "Payment" SET "paidAt" = '2026-03-01T15:50:00Z', "createdAt" = '2026-03-01T16:10:00Z' WHERE id = $1`, [p.paymentId]); // 23:50 and 00:10 in Manila
+    await db.end();
+    const on = async (d: string) => (await c.O(`/transactions?eventId=${c.ev.id}&from=${d}&to=${d}`)).body;
+    expect((await on("2026-03-01")).total).toBe(1);
+    expect((await on("2026-03-02")).total).toBe(0);
+    expect((await on("2026-03-01")).items[0].at).toBe("2026-03-01T15:50:00.000Z");
   }, 30_000);
 
   it("the staff PIN opens the kiosk's menu, is never sent out, and can't be guessed", async () => {

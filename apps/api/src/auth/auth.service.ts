@@ -64,6 +64,12 @@ export class AuthService {
     return { id: session.admin.id, username: session.admin.username, role: session.admin.role, sessionId: session.id };
   }
 
+  /** Which of these sessions may still be used. */
+  async liveSessions(ids: string[]) {
+    const rows = await this.db.adminSession.findMany({ where: { id: { in: ids }, expiresAt: { gt: new Date() }, admin: { disabled: false } }, select: { id: true } });
+    return new Set(rows.map((r) => r.id));
+  }
+
   async logout(admin: AuthedAdmin, ip?: string) {
     await this.db.adminSession.deleteMany({ where: { id: admin.sessionId } });
     await this.audit.record({ actor: `admin:${admin.id}`, action: "auth.logout", ip });
