@@ -12,14 +12,16 @@ import { newBoothCode, newEnrollmentCode, normalizeEnrollmentCode } from "./code
 import { boothStatus, commandDto, isOnline, remoteAgent, stationOnline } from "./status.js";
 import { hashPassword } from "../auth/password.js";
 
-export const boothInclude = {
+const boothInclude = {
   device: true,
   kiosk: true,
   commands: { orderBy: { createdAt: "desc" }, take: 1 },
   stations: { include: { station: { include: { _count: { select: { booths: true } } } } }, orderBy: { position: "asc" } },
-  events: { include: { event: { include: { config: true, frames: { select: { id: true, layout: true, shots: true } } } } }, orderBy: { event: { startsAt: "asc" } } },
+  // Every event it was ever on, so only what lists show. The live one comes in full, separately (rows).
+  events: { select: { event: { select: { id: true, name: true, status: true, startsAt: true, timeZone: true } } }, orderBy: { event: { startsAt: "asc" } } },
 } as const satisfies Prisma.BoothInclude;
-export type BoothRow = Prisma.BoothGetPayload<{ include: typeof boothInclude }>;
+const liveInclude = { config: true, frames: { select: { id: true, layout: true, shots: true } } } as const satisfies Prisma.EventInclude;
+export type BoothRow = Prisma.BoothGetPayload<{ include: typeof boothInclude }> & { live: Prisma.EventGetPayload<{ include: typeof liveInclude }> | null };
 
 const ENROLLMENT_MINUTES = 30;
 const SWEEP_MS = 15_000;
@@ -58,7 +60,7 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
 
   /** The config a booth's device must apply. Its version changes whenever anything in it changes. */
   deviceConfig(b: BoothRow) {
-    const live = b.events.map((eb) => eb.event).find((e) => e.status === "ACTIVE") ?? null;
+    const live = b.live;
     const c = live?.config;
     const stations = b.stations.map((x) => x.station).filter((s) => s.enabled);
     // A linked station on this booth's own computer: the kiosk can print to it without the internet.
@@ -102,7 +104,7 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
     // have no agent until Phase 4).
     const seen = [d?.lastHeartbeatAt, k?.lastSeenAt].filter((x): x is Date => !!x).sort((x, y) => y.getTime() - x.getTime())[0] ?? null;
     const lastError = d?.lastError ?? k?.lastError ?? null;
-    const live = b.events.find((eb) => eb.event.status === "ACTIVE")?.event ?? null;
+    const live = b.live;
     const upcoming = b.events.map((eb) => eb.event).filter((e) => e.status === "DRAFT" || e.status === "SCHEDULED");
     const config = this.deviceConfig(b);
     return {
@@ -153,7 +155,7 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
 
   async list(kioskId?: string) {
     // shortcut: no paging; one admin runs a handful of booths. Add paging past ~200.
-    const rows = await this.db.booth.findMany({ where: this.kioskWhere(kioskId), include: boothInclude, orderBy: { name: "asc" }, take: 200 });
+    const rows = await this.rows({ where: this.kioskWhere(kioskId), orderBy: { name: "asc" }, take: 200 });
     return { items: rows.map((b) => this.toDto(b)) };
   }
 
@@ -167,11 +169,10 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
       try {
         const b = await this.db.booth.create({
           data: { name: body.name, notes: body.notes || null, code: newBoothCode(), camera: DEFAULT_CAMERA, printer: DEFAULT_PRINTER },
-          include: boothInclude,
         });
         await this.audit.record({ actor, action: "booth.create", entityType: "booth", entityId: b.id, ip });
         this.push([b.id]);
-        return this.toDto(b);
+        return this.get(b.id);
       } catch (e) {
         if ((e as { code?: string }).code !== "P2002") throw e;
       }
@@ -181,18 +182,17 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
 
   async update(id: string, body: UpdateBooth, actor: string, ip?: string) {
     const before = await this.row(id);
-    const b = await this.db.booth.update({
+    await this.db.booth.update({
       where: { id },
       data: {
         ...(body.name !== undefined ? { name: body.name } : {}),
         ...(body.notes !== undefined ? { notes: body.notes || null } : {}),
         ...(body.camera ? { camera: body.camera } : {}),
       },
-      include: boothInclude,
     });
     await this.audit.record({ actor, action: "booth.update", entityType: "booth", entityId: id, ip, metadata: { changes: changes(before as unknown as Record<string, unknown>, body) } as Prisma.InputJsonValue });
     this.push([id]);
-    return this.toDto(b);
+    return this.get(id);
   }
 
   async setStaffPin(id: string, pin: string | null, actor: string, ip?: string) {
@@ -289,7 +289,7 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
   async boothsForEvent(eventId: string) {
     const event = await this.db.event.findUnique({ where: { id: eventId }, select: { id: true } });
     if (!event) throw notFound("Event");
-    const rows = await this.db.booth.findMany({ where: { events: { some: { eventId } } }, include: boothInclude, orderBy: { name: "asc" } });
+    const rows = await this.rows({ where: { events: { some: { eventId } } }, orderBy: { name: "asc" } });
     return { items: rows.map((b) => this.toDto(b)) };
   }
 
@@ -333,7 +333,7 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
   /** Re-read these booths and push them to open admin pages. Never throws. */
   push(ids: string[]) {
     if (!ids.length) return;
-    this.db.booth.findMany({ where: { id: { in: ids } }, include: boothInclude })
+    this.rows({ where: { id: { in: ids } } })
       .then((rows) => this.realtime.boothsChanged({ booths: rows.map((b) => this.toDto(b)) }))
       .catch((e) => this.log.warn(`push failed: ${(e as Error).message}`));
   }
@@ -366,8 +366,16 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async row(id: string) {
-    const b = await this.db.booth.findUnique({ where: { id }, include: boothInclude });
+    const [b] = await this.rows({ where: { id } });
     if (!b) throw notFound("Booth");
     return b;
+  }
+
+  private async rows(args: Pick<Prisma.BoothFindManyArgs, "where" | "orderBy" | "take">): Promise<BoothRow[]> {
+    const booths = await this.db.booth.findMany({ ...args, include: boothInclude });
+    const liveId = (b: (typeof booths)[number]) => b.events.find((eb) => eb.event.status === "ACTIVE")?.event.id;
+    const ids = [...new Set(booths.map(liveId).filter((x) => x !== undefined))];
+    const live = new Map(ids.length ? (await this.db.event.findMany({ where: { id: { in: ids } }, include: liveInclude })).map((e) => [e.id, e]) : []);
+    return booths.map((b) => ({ ...b, live: live.get(liveId(b) ?? "") ?? null }));
   }
 }

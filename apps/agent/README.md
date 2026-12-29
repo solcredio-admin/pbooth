@@ -79,6 +79,7 @@ over and over with several booths printing, and checks that nothing prints twice
   printers that can't print to the edge keep their own margins.
 - Paper: 4×6 and 5×7 fill the page at 300 dpi. 2×6 strips go two-up on 4×6 media, for printers that
   cut (e.g. DNP "2-inch cut"). Turn the cut option on in the printer driver's defaults.
+- Photos and print files on the booth computer are deleted after 7 days. Uploaded photos follow the event's own dates.
 - Paper and ink levels are **not** reported: CUPS and the spooler don't expose them reliably.
 
 ## Simulated agent (development only)

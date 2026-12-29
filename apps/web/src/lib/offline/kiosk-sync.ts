@@ -59,7 +59,8 @@ export function kioskQueue() {
     // Keep delivering: on a timer, and the moment the browser says it's back online.
     setInterval(() => void queue!.pump(), 5000);
     addEventListener("online", () => void queue!.wake());
-    void queue.wake(); // anything left from before a reload or crash
+    const q = queue;
+    void q.retryFailed().catch(() => undefined).then(() => q.wake()); // anything left from before a reload or crash
   }
   return queue;
 }

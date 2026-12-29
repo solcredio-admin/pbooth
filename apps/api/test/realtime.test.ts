@@ -41,4 +41,14 @@ describe.skipIf(!base)("live updates (Socket.IO)", () => {
     socket.close();
     expect(msg.booths[0].name).toBe("Pushed Booth");
   });
+
+  it("closes a signed-out admin's open socket, and leaves the others", async () => {
+    const [leaving, staying] = [await rawLogin(IP), await rawLogin(IP)];
+    const [a, b] = [await connect({ origin: ORIGIN, cookie: leaving }), await connect({ origin: ORIGIN, cookie: staying })];
+    const kicked = new Promise<string>((resolve) => a.socket.on("disconnect", () => resolve("kicked")));
+    await call("/auth/logout", { method: "POST", cookie: leaving });
+    expect(await kicked).toBe("kicked");
+    expect(b.socket.connected).toBe(true);
+    b.socket.close();
+  }, 15_000);
 });

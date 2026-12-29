@@ -7,7 +7,7 @@ import type { EventDto, Page } from "@/lib/types";
 
 export const metadata: Metadata = { title: "Sales" };
 
-interface Tx { id: string; createdAt: string; reference: string; event: string; timeZone: string; booth: string | null; method: "QR" | "VOUCHER" | "FREE"; status: string; amountCentavos: number; currency: string; voucherHint: string | null; providerRef: string | null }
+interface Tx { id: string; at: string; reference: string; event: string; timeZone: string; booth: string | null; method: "QR" | "VOUCHER" | "FREE"; status: string; amountCentavos: number; currency: string; voucherHint: string | null; providerRef: string | null }
 interface TxPage { page: number; pageSize: number; total: number; totals: { sessions: number; grossCentavos: number; refundsCentavos: number; netCentavos: number; partnerShareCentavos: number }; booths: { id: string; name: string }[]; items: Tx[] }
 const METHOD = { QR: "QR", VOUCHER: "Voucher", FREE: "Free" } as const;
 const STATUS = { PAID: "Paid", REFUNDED: "Refunded", EXPIRED: "Not completed", FAILED: "Failed", PENDING: "Waiting" } as const;
@@ -27,7 +27,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
   const places = events.items.filter((e) => e.kind === "SELF_SERVICE");
   const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
   const t = data.totals;
-  const when = (x: Tx) => new Intl.DateTimeFormat("en-US", { timeZone: x.timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(x.createdAt));
+  const when = (x: Tx) => new Intl.DateTimeFormat("en-US", { timeZone: x.timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(x.at));
   return (
     <>
       <section className="hero compact"><span className="cap">{data.total} transaction{data.total === 1 ? "" : "s"}</span><h1>Sales.</h1></section>

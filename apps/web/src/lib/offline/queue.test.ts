@@ -60,6 +60,44 @@ describe("kiosk offline queue", () => {
     expect(await q.status()).toMatchObject({ pending: 0, failed: 1 });
   });
 
+  it("a refused session doesn't hold up the next guest, and its photos are kept for another try", async () => {
+    const store = new MemoryStore();
+    const clock = fixedClock();
+    let refuse = true;
+    const sent: string[] = [];
+    const q = new SyncQueue(store, async (i): Promise<Outcome> => {
+      if (refuse && i.sessionId === "bad") return i.kind === "session-start" ? { fatal: "No live event" } : { retry: true, limited: true };
+      sent.push(i.id); return { done: true };
+    }, clock.now);
+    await q.add("session-start", "bad", {}, undefined, "bad-start");
+    await q.pump();
+    await q.add("photo", "bad", {}, new Blob(["x"]), "bad-photo"); // taken after the refusal
+    await q.add("session-finish", "bad", {}, undefined, "bad-finish");
+    await q.add("photo", "good", {}, new Blob(["y"]), "good-photo");
+    await q.pump();
+    expect(sent).toEqual(["good-photo"]);
+    expect(await q.status()).toMatchObject({ pending: 0, failed: 3 });
+    expect(store.items.get("bad-photo")!.blob).toBeDefined();
+
+    refuse = false; // the booth is back on its event, and the kiosk is reloaded
+    await q.retryFailed();
+    await q.pump();
+    expect(sent).toEqual(["good-photo", "bad-start", "bad-photo", "bad-finish"]);
+    expect(store.items.size).toBe(0);
+  });
+
+  it("forgets failed items after a week", async () => {
+    const store = new MemoryStore();
+    const clock = fixedClock();
+    const q = new SyncQueue(store, async () => ({ fatal: "no" }), clock.now);
+    await q.add("photo", "s1", {}, new Blob(["x"]), "old");
+    await q.pump();
+    clock.advance(6 * 86_400_000); await q.retryFailed();
+    expect(store.items.size).toBe(1);
+    clock.advance(2 * 86_400_000); await q.retryFailed();
+    expect(store.items.size).toBe(0);
+  });
+
   it("limited retries stop eventually (a photo whose session never arrives)", async () => {
     const store = new MemoryStore();
     const clock = fixedClock();

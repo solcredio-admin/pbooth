@@ -68,11 +68,10 @@ export class KioskService {
 
   async config(boothId: string) {
     const b = await this.booths.row(boothId);
-    const live = b.events.find((eb) => eb.event.status === "ACTIVE")?.event;
     const c = this.booths.deviceConfig(b);
     const codes = await this.codes(boothId, c.event);
     return {
-      ...c, version: c.version + codes.tag, storage: this.storage.enabled, galleryRetentionDays: live?.config?.galleryRetentionDays ?? 30,
+      ...c, version: c.version + codes.tag, storage: this.storage.enabled, galleryRetentionDays: b.live?.config?.galleryRetentionDays ?? 30,
       event: c.event && { ...c.event, selfService: c.event.selfService && { ...c.event.selfService, offlineVouchers: codes.items } },
     };
   }

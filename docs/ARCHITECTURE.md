@@ -3,10 +3,10 @@
 ## Shape
 
 ```
- Guest phone / Admin browser ──HTTPS──► Cloudflare ──► Veldora Caddy (public TLS)
+ Guest phone / Admin browser ──HTTPS──► Cloudflare ──► Averion Caddy (public TLS)
                                                           │ Tailscale
                                                           ▼
-                                   Stravex: pbooth container (one image)
+                                   Emeruth: pbooth container (one image)
                                    ┌─────────────────────────────────────┐
                                    │ Next.js web  :3000 (published)      │
                                    │   └─ /api/* rewrite ─► NestJS API   │
@@ -248,9 +248,8 @@ create/update/each status change, with IP. Never passwords, tokens or cookies.
 
 ## Infrastructure notes
 
-- Stravex hosts Phase 1 as staging. Before real events, move production to a dedicated VPS (the
-  same compose file works). Veldora stays a reverse proxy only.
-- Stravex runs WUD with auto-update. pbooth's containers carry `wud.watch=false` so the app and
+- Production runs on Emeruth, reached only through Averion's Caddy (see the README's deployment table).
+- pbooth's containers carry `wud.watch=false`, so where WUD auto-updates containers the app and
   database are never swapped automatically (Postgres majors need a real upgrade; app updates
   should happen between events).
 - Real client IPs: Cloudflare → Caddy (`client_ip_headers CF-Connecting-IP`) → Next → API.
