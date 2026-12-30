@@ -3,7 +3,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { send } from "@/lib/client-api";
 
-const KINDS = { OFFLINE: "Booth offline", KIOSK: "Camera, printer or screen", REFUND: "Help and refunds", PAYMENTS: "Payments failing", SYSTEM: "Backups, photos, storage" } as const;
+const KINDS = { OFFLINE: "Booth offline", KIOSK: "Camera, printer or screen", REFUND: "Help and refunds", PAYMENTS: "Payments failing", SYSTEM: "Backups, photos, storage", BOOKINGS: "Booking requests and deposits" } as const;
 type Kind = keyof typeof KINDS;
 interface Chat { id: string; chatId: string; label: string; kinds: Kind[]; lastError: string | null }
 export interface AlertsStatus { enabled: boolean; bot: { username: string | null; error: string | null } | null; chats: Chat[]; recent: { id: string; text: string; createdAt: string; sentAt: string | null; clearedAt: string | null }[] }

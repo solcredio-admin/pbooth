@@ -29,9 +29,9 @@ export class SessionsService {
     // Trust the kiosk's clock (sessions may be sent late), but never a time in the future.
     const at = startedAt ? new Date(Math.min(new Date(startedAt).getTime(), Date.now())) : new Date();
     // self-service: no session without a paid voucher/payment (free-session events are recorded as FREE)
-    await this.ss.claimForSession(live.eventId, boothId, id, at, paymentId, voucherCode, ip);
+    const { digital } = await this.ss.claimForSession(live.eventId, boothId, id, at, paymentId, voucherCode, ip);
     const s = await this.db.session.create({
-      data: { id, boothId, eventId: live.eventId, startedAt: at, ...(galleryToken ? { gallery: { create: { token: galleryToken, scope: "SESSION", eventId: live.eventId } } } : {}) },
+      data: { id, boothId, eventId: live.eventId, startedAt: at, ...(galleryToken && digital ? { gallery: { create: { token: galleryToken, scope: "SESSION", eventId: live.eventId } } } : {}) },
     });
     await this.emit(s.eventId, boothId);
     return { id, eventId: s.eventId, status: s.status };

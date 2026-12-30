@@ -7,9 +7,9 @@ import type { EventDto } from "@/lib/types";
 
 interface VoucherRow {
   id: string; kind: "ONE_TIME" | "UNLIMITED"; hint: string; label: string | null; batch: string | null; uses: number;
-  expiresAt: string | null; voidedAt: string | null; createdAt: string; createdBy: { username: string } | null; booth: { name: string } | null;
+  expiresAt: string | null; voidedAt: string | null; createdAt: string; createdBy: { username: string } | null; booth: { name: string } | null; package: { name: string } | null;
 }
-interface NewCodes { kind: VoucherRow["kind"]; batch: string | null; label: string | null; expiresAt: string | null; codes: string[] }
+interface NewCodes { kind: VoucherRow["kind"]; batch: string | null; label: string | null; expiresAt: string | null; package: { name: string; priceCentavos: number; prints: number }; codes: string[] }
 
 
 const status = (v: VoucherRow) =>
@@ -25,6 +25,7 @@ export function EventVouchers({ event, readOnly = false }: { event: EventDto; re
   const [made, setMade] = useState<NewCodes | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const onSale = event.packages.filter((p) => p.active);
   const load = useCallback(async () => {
     const r = await send<{ items: VoucherRow[]; booths: { id: string; name: string }[] }>("GET", `/events/${event.id}/vouchers`);
     if (r.ok) { setItems(r.data.items); setBooths(r.data.booths); } else setError(r.message);
@@ -39,7 +40,7 @@ export function EventVouchers({ event, readOnly = false }: { event: EventDto; re
     const r = await send<NewCodes>("POST", `/events/${event.id}/vouchers`, {
       kind, count: Number(f.get("count")) || 1, label: String(f.get("label") ?? ""),
       expiresAt: expires ? new Date(`${expires}T23:59:59`).toISOString() : null,
-      boothId: String(f.get("boothId") ?? "") || null,
+      boothId: String(f.get("boothId") ?? "") || null, packageId: String(f.get("packageId") ?? "") || onSale[0]?.id || null,
     });
     setBusy(false);
     if (!r.ok) return setError(r.message);
@@ -57,7 +58,7 @@ export function EventVouchers({ event, readOnly = false }: { event: EventDto; re
   return (
     <div className="vouchers">
       {!readOnly && <section className="host" aria-labelledby="v-make">
-        <div className="host-head"><span className="cap">{peso(event.priceCentavos, event.currency)} per paid session · codes work only at this event</span><h2 id="v-make">Make vouchers</h2></div>
+        <div className="host-head"><span className="cap">{onSale.length > 1 ? "Each code is for one package" : `${peso(onSale[0]?.priceCentavos ?? event.priceCentavos, event.currency)} per paid session`} · codes work only at this event</span><h2 id="v-make">Make vouchers</h2></div>
         <form className="inline-form add-user" onSubmit={create}>
           <label className="field narrow-field"><span>Type</span>
             <select name="kind" value={kind} onChange={(e) => setKind(e.target.value as VoucherRow["kind"])}>
@@ -66,6 +67,10 @@ export function EventVouchers({ event, readOnly = false }: { event: EventDto; re
             </select>
             <span className="hint">One-time codes work once</span>
           </label>
+          {onSale.length > 1 && <label className="field narrow-field"><span>Package</span>
+            <select name="packageId">{onSale.map((p) => <option key={p.id} value={p.id}>{p.name} · {peso(p.priceCentavos, event.currency)}</option>)}</select>
+            <span className="hint">What the code buys</span>
+          </label>}
           <label className="field narrow-field"><span>How many</span>
             <input name="count" type="number" min={1} max={200} defaultValue={20} />
             <span className="hint">Up to 200 at a time</span>
@@ -102,7 +107,7 @@ export function EventVouchers({ event, readOnly = false }: { event: EventDto; re
                 {items.map((v) => (
                   <tr key={v.id} className={status(v) === "Active" ? undefined : "muted"}>
                     <td><code>••••-{v.hint}</code></td>
-                    <td>{v.kind === "ONE_TIME" ? `One-time${v.booth ? ` · ${v.booth.name} only` : ""}` : `Unlimited · ${v.uses} use${v.uses === 1 ? "" : "s"}`}</td>
+                    <td>{v.kind === "ONE_TIME" ? `One-time${v.booth ? ` · ${v.booth.name} only` : ""}` : `Unlimited · ${v.uses} use${v.uses === 1 ? "" : "s"}`}{event.packages.length > 1 && <div className="sub">{v.package?.name ?? event.packages.find((p) => p.standard)?.name}</div>}</td>
                     <td><span className={"pill " + (status(v) === "Active" ? "s-ACTIVE" : status(v) === "Used" ? "s-COMPLETED" : "s-ARCHIVED")}>{status(v)}</span></td>
                     <td className="hide-sm">{v.label ?? "—"}{v.batch && <span className="cap"> · batch {v.batch}</span>}</td>
                     <td className="hide-sm cap">{new Date(v.createdAt).toLocaleDateString()}{v.createdBy ? ` · ${v.createdBy.username}` : ""}</td>
@@ -157,7 +162,7 @@ function NewCodesCard({ event, made, onClose }: { event: EventDto; made: NewCode
                 <div className="ev">{event.name}</div>
                 <div className="code">{c}</div>
                 <div className="small">
-                  {made.kind === "UNLIMITED" ? "Free sessions" : `1 session + prints · ${peso(event.priceCentavos, event.currency)}`}
+                  {made.kind === "UNLIMITED" ? "Free sessions" : `${made.package.name} · ${made.package.prints ? `${made.package.prints} print${made.package.prints === 1 ? "" : "s"} · ` : ""}${peso(made.package.priceCentavos, event.currency)}`}
                   {made.expiresAt && <><br />Valid till {new Date(made.expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</>}
                 </div>
               </div>

@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
 import sharp from "sharp";
 import { describe, expect, inject, it } from "vitest";
 import { call as rawCall, login, newEvent, type CallInit } from "./helpers.js";
@@ -277,6 +278,168 @@ describe.skipIf(!url || !s3)("stations: printing", () => {
     expect((await post(`/stations/jobs/${one.id}/move`, { stationId: s.id })).status).toBe(200);
     expect(await s.ids()).toEqual([one.id]);
   }, 40_000);
+
+  it("paper: one off per sheet printed, once; a test print counts too; alerts when low and empty; not counted until told", async () => {
+    const s = await station("Paper"), b = await booth();
+    await b.link(s.id);
+    const get = async () => (await O(`/stations/${s.id}`)).body;
+    const refill = (sheets: number | null) => post(`/stations/${s.id}/refill`, { sheets });
+    await b.printed(); await s.next();
+    expect(await get()).toMatchObject({ sheetsLeft: null, paperLow: false });
+    expect((await refill(-1)).status).toBe(400);
+    expect((await refill(13)).body).toMatchObject({ sheetsLeft: 13, paperLow: false });
+    const one = await b.printed(); // 2 copies
+    expect(await s.next()).toBe(one.id);
+    expect((await s.report(one.id, "DONE")).status).toBe(409); // said twice, counted once
+    expect(await get()).toMatchObject({ sheetsLeft: 11, paperLow: false });
+    const { id } = (await post(`/stations/${s.id}/test-print`)).body;
+    const [j] = (await s.poll()).jobs;
+    expect(j).toMatchObject({ id, copies: 1 });
+    expect(createHash("sha256").update(Buffer.from(await (await fetch(j.url)).arrayBuffer())).digest("hex")).toBe(j.sha256);
+    expect(await s.next()).toBe(id);
+    expect(await get()).toMatchObject({ sheetsLeft: 10, paperLow: true });
+    expect((await O(`/stations/jobs?status=done&stationId=${s.id}`)).body.items[0]).toMatchObject({ id, event: null });
+    const alerts = async () => ((await O("/alerts")).body.recent as { text: string }[]).map((a) => a.text.split("\n")[0]).filter((t) => t.includes(s.name));
+    await expect.poll(alerts, { timeout: 10_000 }).toContain(`📄 ${s.name} is low on paper: 10 sheets left.`);
+    await refill(1);
+    await b.printed(); await s.next(); // 2 copies from 1: never below zero
+    expect(await get()).toMatchObject({ sheetsLeft: 0 });
+    await expect.poll(alerts, { timeout: 10_000 }).toContainEqual(expect.stringContaining("is out of paper by its count"));
+    expect((await refill(null)).body.sheetsLeft).toBeNull();
+  }, 40_000);
+
+  it("no paper, no sale: a paid booth stops selling while prints in line use up what's left, a backup keeps it open", async () => {
+    const s = await station("Only"), z = await station("Backup"), b = await booth("SELF_SERVICE");
+    await b.link(s.id);
+    await O(`/events/${b.ev.id}`, { method: "PATCH", body: { alertFrom: "00:00", alertTo: "23:59" } }); // whatever the hour
+    const refill = (id: string, sheets: number | null) => post(`/stations/${id}/refill`, { sheets });
+    const out = async () => (await b.config()).event.selfService.outOfPaper;
+    const { codes } = (await post(`/events/${b.ev.id}/vouchers`, { kind: "ONE_TIME", count: 3 })).body;
+    const redeem = (code: string) => b.K("/kiosk/redeem", { method: "POST", body: { code } });
+    const version = async () => (await b.K("/kiosk/heartbeat", { method: "POST", body: {} })).body.configVersion;
+    expect(await out()).toBe(false); // not counted
+    await refill(s.id, 3);
+    const before = await version();
+    expect(before).toBe((await b.config()).version);
+    const { paymentId } = (await redeem(codes[0])).body;
+    const one = await b.session({ paymentId });
+    await one.done(); await one.print(); // 2 of the 3 are spoken for
+    expect(await out()).toBe(true);
+    expect(await version()).not.toBe(before);
+    expect((await redeem(codes[1])).body.error.code).toBe("OUT_OF_PAPER");
+    expect((await b.K("/kiosk/payments/qr", { method: "POST" })).body.error.code).toBe("OUT_OF_PAPER");
+    expect((await call(`/status/${b.ev.id}`)).body.booths[0].state).toBe("PROBLEM");
+    expect(await s.next()).toBe(one.id); // what was paid still prints
+    await b.link(s.id, z.id);
+    expect(await out()).toBe(false);
+    await refill(s.id, 1);
+    await z.poll();
+    const two = await b.session({ paymentId: (await redeem(codes[2])).body.paymentId });
+    await two.done(); await two.print();
+    expect(await s.ids()).toEqual([]); // first choice, but one sheet for two copies: the backup prints it
+    expect(await z.next()).toBe(two.id);
+    await refill(z.id, 1);
+    expect(await out()).toBe(true); // a sheet at each isn't two at one
+    await version();
+    await expect.poll(async () => ((await O("/alerts")).body.recent as { text: string }[]).some((a) => a.text.includes(b.name) && a.text.includes("has stopped selling")), { timeout: 10_000 }).toBe(true);
+    await refill(s.id, 100);
+    expect((await redeem(codes[1])).status).toBe(200); // the refused voucher wasn't used up
+  }, 30_000);
+
+  it("a counted printer on the booth's own computer prints through the line; what it printed offline is counted once", async () => {
+    const b = await booth(), s = await station();
+    const { code } = (await post(`/booths/${b.id}/enrollment-code`)).body;
+    const pc = `pc-${randomUUID()}`;
+    await call("/devices/enroll", { method: "POST", body: { code, device: computer(pc) } });
+    s.use((await s.enroll(pc)).body.token);
+    await b.link(s.id); await s.poll();
+    expect((await b.config()).printing.direct).toBe(true);
+    await post(`/stations/${s.id}/refill`, { sheets: 10 });
+    expect((await b.config()).printing).toEqual({ direct: false, stations: 1, here: s.name });
+    const one = await b.session();
+    const told = (id: string, K = b.K) => K("/kiosk/prints/direct", { method: "POST", body: { sessionId: id } });
+    expect((await told(randomUUID())).body.error.code).toBe("SESSION_UNKNOWN");
+    expect((await told(one.id, (await booth()).K)).status).toBe(403);
+    await Promise.all([told(one.id), told(one.id)]);
+    expect((await O(`/stations/${s.id}`)).body.sheetsLeft).toBe(8);
+    expect(await s.ids()).toEqual([]); // never printed again
+  }, 30_000);
+
+  it("an extra print: paid by QR, printed once by itself, money but no session; refunded when it can't print", async () => {
+    const pm = inject("paymongo"), auth = { authorization: `Basic ${Buffer.from("sk_test_mock:").toString("base64")}` };
+    const s = await station("Extra"), b = await booth("SELF_SERVICE");
+    await b.link(s.id); await s.poll();
+    const offered = async () => (await b.config()).event.selfService.extraPrintCentavos;
+    const ask = (sessionId: string) => b.K("/kiosk/payments/extra-print", { method: "POST", body: { sessionId } });
+    const intentOf = async (paymentId: string) => { const db = new pg.Client({ connectionString: url }); await db.connect(); try { return (await db.query(`SELECT "providerRef" r FROM "Payment" WHERE id = $1`, [paymentId])).rows[0].r as string; } finally { await db.end(); } };
+    const pay = async (paymentId: string) => { await fetch(`${pm}/test/pay/${await intentOf(paymentId)}`, { method: "POST", headers: auth, body: "{}" }); return (await b.K(`/kiosk/payments/${paymentId}`)).body.status; };
+    const { codes } = (await post(`/events/${b.ev.id}/vouchers`, { kind: "ONE_TIME", count: 1 })).body;
+    const one = await b.session({ paymentId: (await b.K("/kiosk/redeem", { method: "POST", body: { code: codes[0] } })).body.paymentId });
+    expect(await offered()).toBeNull();
+    expect((await ask(one.id)).body.error.code).toBe("EXTRA_PRINTS_OFF");
+    expect((await O(`/events/${b.ev.id}`, { method: "PATCH", body: { extraPrintCentavos: 0 } })).status).toBe(400);
+    await O(`/events/${b.ev.id}`, { method: "PATCH", body: { extraPrintCentavos: 5000 } });
+    expect(await offered()).toBe(5000);
+    expect((await ask(one.id)).body.error.code).toBe("PHOTO_UNKNOWN"); // still uploading
+    await one.done(); await one.print();
+    expect(await s.next()).toBe(one.id);
+
+    const x = (await ask(one.id)).body;
+    expect(x).toMatchObject({ amountCentavos: 5000 });
+    expect(await s.ids()).toEqual([]); // not paid yet
+    expect(await Promise.all([pay(x.paymentId), pay(x.paymentId), pay(x.paymentId)])).toEqual(["PAID", "PAID", "PAID"]);
+    const [j] = (await s.poll()).jobs;
+    expect(j).toMatchObject({ id: x.paymentId, copies: 1, sha256: one.sha256 });
+    expect(await s.next()).toBe(x.paymentId);
+    expect(await s.ids()).toEqual([]);
+    // ₱50 never starts a ₱150 session
+    expect((await b.K("/sessions", { method: "POST", body: { id: randomUUID(), galleryToken: randomBytes(32).toString("base64url"), paymentId: x.paymentId } })).body.error.code).toBe("PAYMENT_REQUIRED");
+    const y = (await ask(one.id)).body; // and another
+    expect(await pay(y.paymentId)).toBe("PAID");
+    expect(await s.next()).toBe(y.paymentId);
+
+    expect((await O(`/events/${b.ev.id}/revenue`)).body.all).toMatchObject({ sessions: 1, extraPrints: 2, amountCentavos: 25000, byMethod: { QR: { sessions: 0, amountCentavos: 10000 } } });
+    expect((await O(`/transactions?eventId=${b.ev.id}`)).body).toMatchObject({ total: 3, totals: { sessions: 1, netCentavos: 25000 } });
+    expect((await O("/locations")).body.items.find((l: { id: string }) => l.id === b.ev.id).today).toEqual({ sessions: 1, netCentavos: 25000 });
+
+    // paid, but found out long after the QR ran out: no print, a refund; so is one no station takes
+    const late = (await ask(one.id)).body, stuck = (await ask(one.id)).body;
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    await db.query(`UPDATE "Payment" SET "expiresAt" = now() - interval '5 minutes' WHERE id = $1`, [late.paymentId]);
+    await db.end();
+    expect(await pay(late.paymentId)).toBe("PAID");
+    expect(await s.ids()).toEqual([]);
+    expect(await pay(stuck.paymentId)).toBe("PAID"); // and the station's computer goes away
+    const refunds = async () => ((await O(`/refunds?eventId=${b.ev.id}`)).body.items as { paymentId: string; reason: string }[]).map((r) => `${r.reason} ${r.paymentId}`).sort();
+    await expect.poll(refunds, { timeout: 40_000, interval: 1000 }).toEqual([`NO_PRINT ${late.paymentId}`, `NO_PRINT ${stuck.paymentId}`].sort());
+
+    expect((await ask(one.id)).body.error.code).toBe("NO_STATION_READY");
+    await s.poll();
+    // a package's prints decide the copies, whatever the kiosk or the event says
+    const { packages } = (await O(`/events/${b.ev.id}`)).body;
+    const [, four, none] = (await O(`/events/${b.ev.id}/packages`, { method: "PUT", body: { packages: [{ ...packages[0] }, { name: "Four", priceCentavos: 20000, prints: 4, digital: true, layouts: [], active: true }, { name: "Digital", priceCentavos: 5000, prints: 0, digital: true, layouts: [], active: true }] } })).body.packages;
+    const buy = async (packageId: string) => (await b.K("/kiosk/redeem", { method: "POST", body: { code: (await post(`/events/${b.ev.id}/vouchers`, { kind: "ONE_TIME", count: 1, packageId })).body.codes[0] } })).body;
+    const big = await b.session({ paymentId: (await buy(four.id)).paymentId });
+    await big.done(); await big.print();
+    expect((await s.poll()).jobs[0]).toMatchObject({ id: big.id, copies: 4 });
+    await s.next();
+    const soft = await b.session({ paymentId: (await buy(none.id)).paymentId });
+    await soft.done();
+    await soft.print();
+    expect(await s.ids()).toEqual([]);
+    // 3 sheets left: the ones that fit are still sold
+    await post(`/stations/${s.id}/refill`, { sheets: 3 });
+    const ss = (await b.config()).event.selfService;
+    expect(ss.outOfPaper).toBe(false);
+    expect(ss.packages.map((p: { name: string; outOfPaper: boolean }) => [p.name, p.outOfPaper])).toEqual([["Standard", false], ["Four", true], ["Digital", false]]);
+    expect((await b.K("/kiosk/payments/qr", { method: "POST", body: { packageId: four.id } })).body.error.code).toBe("OUT_OF_PAPER");
+
+    await s.poll();
+    await post(`/stations/${s.id}/refill`, { sheets: 9 }); // low: the last sheets are for sessions
+    expect(await offered()).toBeNull();
+    expect((await ask(one.id)).body.error.code).toBe("OUT_OF_PAPER");
+  }, 80_000);
 
   it("reprints from the gallery at an online station: a new print each time, a double click is one", async () => {
     const a = await station("Desk"), off = await station("Off");

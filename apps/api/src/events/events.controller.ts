@@ -4,6 +4,7 @@ import { EventsService } from "./events.service.js";
 import { createEventSchema, listEventsSchema, updateEventSchema, type CreateEvent, type ListEvents, type UpdateEvent } from "./events.schemas.js";
 import type { Req as Request } from "../common/request.js";
 import { Allow } from "../auth/roles.js";
+import { packagesSchema } from "../selfservice/packages.js";
 
 const id = { schema: z.string().uuid("Not a valid event id") };
 const actor = (r: Request) => `admin:${r.admin!.id}`;
@@ -43,6 +44,13 @@ export class EventsController {
     return this.events.setCashiers(eventId, body.adminIds, actor(r), r.ip);
   }
 
+  /** Which venue owners see this location's sales, share and statements. Owner and super admin. */
+  @Allow()
+  @Put(":id/partners")
+  setPartners(@Param("id", id) eventId: string, @Body({ schema: cashiersSchema }) body: z.infer<typeof cashiersSchema>, @Req() r: Request) {
+    return this.events.setPartners(eventId, body.adminIds, actor(r), r.ip);
+  }
+
   /** Which kiosk admins may open this event's kiosks. Owner and super admin. */
   @Allow()
   @Put(":id/kiosk-admins")
@@ -58,6 +66,12 @@ export class EventsController {
   @Patch(":id")
   update(@Param("id", id) eventId: string, @Body({ schema: updateEventSchema }) body: UpdateEvent, @Req() r: Request) {
     return this.events.update(eventId, body, actor(r), r.ip);
+  }
+
+  /** What a self-service event sells (replaces the list). */
+  @Put(":id/packages")
+  setPackages(@Param("id", id) eventId: string, @Body({ schema: packagesSchema }) body: z.infer<typeof packagesSchema>, @Req() r: Request) {
+    return this.events.setPackages(eventId, body.packages, actor(r), r.ip);
   }
 
   @Post(":id/schedule") @HttpCode(200)

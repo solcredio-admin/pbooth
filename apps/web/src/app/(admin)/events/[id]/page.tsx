@@ -80,6 +80,7 @@ export default async function EventPage({ params }: Props) {
           )}
           {revenue && <EventRevenue revenue={revenue} eventId={e.id} />}
           {users && selfService && <EventPeople event={e} kind="cashiers" people={users.filter((u) => u.role === "CASHIER")} />}
+          {users && selfService && <EventPeople event={e} kind="partners" people={users.filter((u) => u.role === "PARTNER")} />}
           {users && <EventPeople event={e} kind="kiosk-admins" people={users.filter((u) => u.role === "KIOSK")} />}
           {!cashier && <section className="side-card" aria-labelledby="side-booths">
             <h2 id="side-booths">Booths · {online} of {booths.items.length} online</h2>
@@ -97,6 +98,7 @@ export default async function EventPage({ params }: Props) {
               </ul>
             )}
             <Link className="plain cap" href={`/events/${e.id}/booths`}>{booths.items.length ? "Manage booths →" : "Book a booth →"}</Link>
+            {selfService && <Link className="plain cap" href={`/status/${e.id}`}>Status page for the venue →</Link>}
           </section>}
           {c && (
             <section className="side-card" aria-labelledby="side-glance">

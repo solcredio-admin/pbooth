@@ -37,7 +37,7 @@ export function PrintJobs({ jobs, stations, empty, readOnly = false }: { jobs: P
           <li key={j.id}>
             <div>
               <b>{STATUS[j.status]}{j.station && j.status !== "WAITING" ? ` · ${j.station.name}` : j.targetStationId ? ` · for ${name(j.targetStationId)}` : ""}</b>
-              <div className="sub">{j.booth?.name ?? "Deleted booth"} · {j.event.name} · {j.copies > 1 ? `${j.copies} copies · ` : ""}<Ago iso={j.status === "DONE" ? j.doneAt : j.createdAt} /></div>
+              <div className="sub">{j.event ? `${j.booth?.name ?? "Deleted booth"} · ${j.event.name}` : "Test print"} · {j.copies > 1 ? `${j.copies} copies · ` : ""}<Ago iso={j.status === "DONE" ? j.doneAt : j.createdAt} /></div>
               {j.error && j.status !== "DONE" && <div className="sub err">{j.error}</div>}
             </div>
             {j.status !== "DONE" && !readOnly && (

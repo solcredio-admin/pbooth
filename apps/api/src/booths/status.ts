@@ -36,6 +36,9 @@ export const remoteAgent = (version: string | null | undefined) => { const m = /
 export const commandDto = (c: { action: string; createdAt: Date; expiresAt: Date; deliveredAt: Date | null; doneAt: Date | null; error: string | null } | undefined, now = Date.now()) =>
   c ? { action: c.action, createdAt: c.createdAt, error: c.error, state: c.error ? "failed" : c.doneAt ? "done" : c.deliveredAt ? "received" : c.expiresAt.getTime() > now ? "sent" : "expired" } : null;
 
+/** Time to bring paper: a tenth of a pack, and never fewer than 5 sheets. */
+export const paperLow = (s: { sheetsLeft: number | null; sheetsPerPack: number | null }) => s.sheetsLeft !== null && s.sheetsLeft <= Math.max(5, Math.round((s.sheetsPerPack ?? 100) / 10));
+
 /** A station that hasn't asked for work for this long is not picked for prints. */
 export const STATION_READY_SECONDS = 10;
 export const stationOnline = (s: { lastPollAt: Date | null }, now = Date.now()) => !!s.lastPollAt && now - s.lastPollAt.getTime() <= STATION_READY_SECONDS * 1000;

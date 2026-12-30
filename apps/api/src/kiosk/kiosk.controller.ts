@@ -58,12 +58,20 @@ export class KioskController {
     return this.ss.redeem(r.kiosk!.boothId, body.code, r.ip);
   }
 
-  /** Scan to pay: a PayMongo QR for this booth's price. */
+  /** Scan to pay: a PayMongo QR for the package the guest picked. */
   @UseGuards(KioskGuard)
   @Post("payments/qr") @HttpCode(200)
   @RouteConfig({ rateLimit: { max: 30, timeWindow: "15 minutes" } })
-  startQr(@Req() r: KioskReq) {
-    return this.ss.startQr(r.kiosk!.boothId, r.ip);
+  startQr(@Body({ schema: z.object({ packageId: z.string().uuid().optional() }).nullish() }) body: { packageId?: string } | null | undefined, @Req() r: KioskReq) {
+    return this.ss.startQr(r.kiosk!.boothId, body?.packageId, r.ip);
+  }
+
+  /** "One more print": the same, for a finished session's design. */
+  @UseGuards(KioskGuard)
+  @Post("payments/extra-print") @HttpCode(200)
+  @RouteConfig({ rateLimit: { max: 30, timeWindow: "15 minutes" } })
+  startExtraPrint(@Body({ schema: z.object({ sessionId: z.string().uuid() }) }) body: { sessionId: string }, @Req() r: KioskReq) {
+    return this.ss.startExtraPrint(r.kiosk!.boothId, body.sessionId, r.ip);
   }
 
   /** Polled while the QR is on screen. */
@@ -87,6 +95,11 @@ export class KioskController {
   @UseGuards(KioskGuard)
   @Post("prints") @HttpCode(200)
   print(@Body({ schema: printSchema }) body: PrintRequest, @Req() r: KioskReq) { return this.stations.request(r.kiosk!.boothId, body); }
+
+  /** Told afterwards: this booth's own computer printed it. */
+  @UseGuards(KioskGuard)
+  @Post("prints/direct") @HttpCode(200)
+  printedDirectly(@Body({ schema: z.object({ sessionId: z.string().uuid() }) }) body: { sessionId: string }, @Req() r: KioskReq) { return this.stations.printedDirectly(r.kiosk!.boothId, body.sessionId); }
 
   @UseGuards(KioskGuard)
   @Get("prints/:id")

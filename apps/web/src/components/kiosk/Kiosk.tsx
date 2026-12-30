@@ -3,8 +3,8 @@ import { inkOn } from "@/lib/contrast";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useWebcam } from "@/lib/kiosk/camera";
 import { useAgent } from "@/lib/kiosk/agent";
-import { kioskFetch, type KioskConfig } from "@/lib/kiosk/api";
-import { cachedConfig, enqueuePhoto, enqueuePrint, kioskQueue, saveConfig } from "@/lib/offline/kiosk-sync";
+import { kioskFetch, type KioskConfig, type Bought } from "@/lib/kiosk/api";
+import { cachedConfig, enqueuePhoto, enqueuePrint, enqueuePrinted, kioskQueue, saveConfig } from "@/lib/offline/kiosk-sync";
 import type { QueueStatus } from "@/lib/offline/queue";
 import { composeTemplate, printCanvas, toJpeg } from "@/lib/template/compose";
 import { plan, type Layout } from "@/lib/template/layout";
@@ -28,6 +28,7 @@ const CAMERA_TRIES = 3; // failed photos in a row before the kiosk stops trying 
 const INACTIVITY_MS = 60_000; // a guest who walks away mid-session
 const DONE_RESET_S = 20;      // the thank-you screen clears itself
 const DONE_RESET_QR_S = 35;   // longer when there's a QR code to scan
+const EXTRA_PAY_S = 120;      // paying for an extra print holds the booth this long at most (paid later, it still prints)
 const REVIEW_AUTO_S = 60;     // the review screen saves by itself after this (a guest who walks away)
 const CHOOSE_AUTO_S = 45;     // a self-service guest who doesn't choose gets the event's own shots and layout
 const LAYOUT_NAME: Record<Layout, string> = { landscape: "4R landscape", strip: "Photo strips", grid: "4R portrait" };
@@ -66,6 +67,7 @@ const READY_SECONDS = 10;
 const GUEST = new Set<Screen>(["help", "pay", "choose", "ready", "countdown", "composing", "review", "done"]);
 
 // printBlob: the 4R sheet when it differs from the design; loop: the seconds before this shot, for the boomerang
+const NO_PAPER = "This booth just ran out of paper, so it can't take payment. Please ask the staff.";
 interface Shot { blob: Blob; url: string; printBlob?: Blob; loop?: Loop | null }
 
 export function Kiosk({ boothCode }: { boothCode: string }) {
@@ -80,7 +82,8 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   // DSLR booths and printing go through the pbooth agent on this computer.
   const dslr = config?.camera.provider === "gphoto2";
   const stations = config?.printing?.stations ?? (config?.printer.enabled ? 1 : 0);
-  const printWanted = !!(stations && guest?.printEnabled);
+  const [bought, setBought] = useState<Bought | null>(null); // the package this guest paid for
+  const printWanted = !!(stations && guest?.printEnabled) && bought?.prints !== 0;
   const agent = useAgent(config?.booth.code, !!config && (dslr || !!config.printer.enabled), GUEST.has(screen));
   const camReady = dslr ? agent.available && agent.status?.camera?.status === "connected" : cam.state.status === "connected";
   const [printing, setPrinting] = useState(false); // this session was sent to a printer
@@ -188,7 +191,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   // Which "resting" screen to show, given config and camera. Guests in the middle of a turn are never interrupted.
   useEffect(() => {
     if (!config || GUEST.has(screen) || screen === "unpaired" || screen === "wrong-booth") return;
-    if (config.paused) setScreen("paused");
+    if (config.paused || config.event?.selfService?.outOfPaper) setScreen("paused");
     else if (dslr && !agent.available) setScreen("agent");
     else if (!live) setScreen("idle");
     else if (!camReady) setScreen("camera");
@@ -302,7 +305,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
     if (designRef.current) URL.revokeObjectURL(designRef.current.url);
     session.current = null;
     setShots([]); setDesign(null); setRedo(null); setPeek(null); setCaptureError(""); setCameraFails(0); setPrinting(false); setQr(null); setSaving(null);
-    setChoice(null); setLook(null); setReference(null);
+    setChoice(null); setLook(null); setReference(null); setPayQr(null); setPayError(""); setPaying(false); setExtraPaid([]); setBought(null);
     history.replaceState(null, "", `/kiosk/${boothCode}`);
     setScreen("loading"); // the resting-screen effect picks welcome / idle / camera
   }, [boothCode]);
@@ -312,7 +315,11 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   const mustPay = !!selfService && !selfService.freeSessions;
   const payQrOn = !!selfService?.qr, payVoucherOn = selfService?.vouchers ?? true;
 
-  const startSession = (paymentId?: string, ref?: string, voucherCode?: string) => {
+  const packages = selfService?.packages ?? [];
+  const layouts = (["landscape", "grid"] as Layout[]).filter((l) => !bought?.layouts.length || bought.layouts.includes(l));
+
+  const startSession = (paymentId?: string, ref?: string, voucherCode?: string, what: Bought | null = null) => {
+    setBought(what);
     setReference(ref ?? null);
     const id = crypto.randomUUID();
     const galleryToken = newGalleryToken();
@@ -335,45 +342,63 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
     if (!voucher.trim() || paying) return;
     setPaying(true); setPayError("");
     const used = await wasUsed(config, voucher); // offline, and its session is still on its way to the server
-    const r = used ? { ok: false as const, status: 404 } : await kioskFetch<{ paymentId: string; reference: string }>("POST", "/kiosk/redeem", { code: voucher }, 15_000);
-    if (r.ok) { await markUsed(config, voucher); setPaying(false); startSession(r.data.paymentId, r.data.reference); return; }
+    const r = used ? { ok: false as const, status: 404 } : await kioskFetch<{ paymentId: string; reference: string; package?: Bought }>("POST", "/kiosk/redeem", { code: voucher }, 15_000);
+    if (r.ok) { await markUsed(config, voucher); setPaying(false); startSession(r.data.paymentId, r.data.reference, undefined, r.data.package); return; }
     if (r.status === 0 || r.status >= 500) {
       // no internet: codes made for this booth can be checked right here
-      const code = await offlineVoucher(config, voucher);
-      if (code) { setPaying(false); startSession(undefined, code, code); return; }
+      const v = await offlineVoucher(config, voucher);
+      if (v) { setPaying(false); startSession(undefined, v.code, v.code, v.package); return; }
     }
     setPaying(false);
-    setPayError(r.status === 0 || r.status >= 500 ? "No internet right now, so this code can't be checked. Please try again in a moment or ask the staff."
+    setPayError("code" in r && r.code === "OUT_OF_PAPER" ? NO_PAPER : r.status === 0 || r.status >= 500 ? "No internet right now, so this code can't be checked. Please try again in a moment or ask the staff."
       : r.status === 429 ? "Too many tries. Please ask the staff for help."
       : "That code isn't valid here, or it's already been used.");
   };
 
   // Scan to pay (PayMongo QR Ph): the server makes the QR and confirms with PayMongo; the booth just polls.
-  const [payQr, setPayQr] = useState<{ paymentId: string; reference: string; img: string; expiresAt: number } | null>(null);
+  const [payQr, setPayQr] = useState<{ paymentId: string; reference: string; img: string; expiresAt: number; amountCentavos: number; bought?: Bought } | null>(null);
+  const [extraPaid, setExtraPaid] = useState<string[]>([]); // references of the extra prints this guest paid for
   const [qrLeft, setQrLeft] = useState(0);
-  const startQr = async () => {
+  const startQr = async (packageId?: string) => {
     if (paying) return;
     setPaying(true); setPayError("");
-    const r = await kioskFetch<{ paymentId: string; reference: string; qr: string; expiresAt: string }>("POST", "/kiosk/payments/qr");
+    const r = await kioskFetch<{ paymentId: string; reference: string; qr: string; expiresAt: string; amountCentavos: number; package?: Bought }>("POST", "/kiosk/payments/qr", { packageId });
     setPaying(false);
-    if (r.ok) { setPayQr({ paymentId: r.data.paymentId, reference: r.data.reference, img: r.data.qr, expiresAt: Date.parse(r.data.expiresAt) }); return; }
+    if (r.ok) { setPayQr({ paymentId: r.data.paymentId, reference: r.data.reference, img: r.data.qr, expiresAt: Date.parse(r.data.expiresAt), amountCentavos: r.data.amountCentavos, bought: r.data.package }); return; }
     setPayError(r.status === 0 ? "No internet right now. QR payment needs a connection; please try again in a moment."
-      : "QR payment isn't available right now. Please use a voucher from the counter.");
+      : r.code === "OUT_OF_PAPER" ? NO_PAPER : r.code === "PACKAGE_OFF" ? "That isn't sold here any more. Please pick again." : "QR payment isn't available right now. Please use a voucher from the counter.");
   };
+  // One more print of what's on the done screen. Paid with the same kind of QR; the server prints it once it's paid.
+  const startExtra = async () => {
+    const id = session.current?.id;
+    if (paying || !id) return;
+    setPaying(true); setPayError(""); setDoneLeft(DONE_RESET_QR_S);
+    const r = await kioskFetch<{ paymentId: string; reference: string; qr: string; amountCentavos: number }>("POST", "/kiosk/payments/extra-print", { sessionId: id }, 20_000);
+    setPaying(false);
+    if (session.current?.id !== id) return; // the next guest's turn already
+    if (r.ok) { setPayQr({ paymentId: r.data.paymentId, reference: r.data.reference, img: r.data.qr, expiresAt: Date.now() + EXTRA_PAY_S * 1000, amountCentavos: r.data.amountCentavos }); return; }
+    setPayError(r.status === 0 ? "No internet right now, so extra prints can't be paid for." : r.code === "PHOTO_UNKNOWN" ? "Your photo is still being saved. Please try again in a moment." : "Extra prints aren't available right now.");
+  };
+  const closeExtra = () => { setPayQr(null); setDoneLeft(DONE_RESET_QR_S); };
   useEffect(() => {
-    if (screen !== "pay" || !payQr) return;
+    if ((screen !== "pay" && screen !== "done") || !payQr) return;
     let busy = false, over = false;
     const tick = async () => {
       const left = Math.max(0, Math.ceil((payQr.expiresAt - Date.now()) / 1000));
       setQrLeft(left);
       if (busy) return;
       busy = true;
-      const r = await kioskFetch<{ status: string }>("GET", `/kiosk/payments/${payQr.paymentId}`);
+      const r = await kioskFetch<{ status: string }>("GET", `/kiosk/payments/${payQr.paymentId}`, undefined, 10_000); // a stalled network must not hold the QR on screen
       busy = false;
       if (over) return; // cancelled meanwhile: a payment that came through is flagged for a refund
       const st = r.ok ? r.data.status : left > 0 ? "PENDING" : "EXPIRED";
-      if (st === "PAID") { setPayQr(null); startSession(payQr.paymentId, payQr.reference); }
-      else if (st !== "PENDING") { setPayQr(null); setPayError(st === "EXPIRED" ? "That QR code expired. Tap Scan to pay for a new one." : "That payment didn't go through. Please ask the staff for help."); }
+      if (screen === "done") {
+        if (st === "PAID") { setExtraPaid((x) => [...x, payQr.reference]); closeExtra(); }
+        else if (st !== "PENDING" || left <= 0) { closeExtra(); if (st === "FAILED") setPayError("That payment didn't go through. Please ask the staff for help."); }
+        return;
+      }
+      if (st === "PAID") { setPayQr(null); startSession(payQr.paymentId, payQr.reference, undefined, payQr.bought); }
+      else if (st !== "PENDING") { setPayQr(null); setPayError(st === "EXPIRED" ? "That QR code expired. Ask for a new one below." : "That payment didn't go through. Please ask the staff for help."); }
     };
     void tick();
     const t = setInterval(() => void tick(), 2000);
@@ -527,7 +552,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
     return () => { clearInterval(t); window.removeEventListener("pointerdown", poke); };
   }, [screen]);
   useEffect(() => {
-    if (screen === "choose" && chooseLeft === 0) choose(guest?.shotsPerSession ?? 1, (guest?.template?.layout ?? "landscape") as Layout);
+    if (screen === "choose" && chooseLeft === 0) choose(guest?.shotsPerSession ?? 1, layouts.includes(guest?.template?.layout as Layout) ? guest!.template.layout : layouts[0]);
   }, [screen, chooseLeft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The guest's design: starts from the event's, each tap redraws the print in place.
@@ -579,7 +604,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
 
   const approve = () => {
     // free self-service sessions: photos on screen only (still saved for the owner), no QR, no print
-    const sharing = !!config?.storage && guest?.galleryEnabled !== false && !selfService?.freeSessions;
+    const sharing = !!config?.storage && guest?.galleryEnabled !== false && !selfService?.freeSessions && bought?.digital !== false;
     setDoneLeft(sharing ? DONE_RESET_QR_S : DONE_RESET_S);
     setScreen("done");
     const s = session.current;
@@ -597,7 +622,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
       const files: [Blob, "DESIGN" | "ORIGINAL" | "BOOMERANG", number][] = [
         ...(main ? [[main, "DESIGN", 0] as [Blob, "DESIGN", number]] : []),
         ...(guest?.saveOriginals ? shots.map((x, i) => [x.blob, "ORIGINAL", i + 1] as [Blob, "ORIGINAL", number]) : []),
-        ...(guest?.boomerang && best ? [[best.blob, "BOOMERANG", 0] as [Blob, "BOOMERANG", number]] : []),
+        ...(guest?.boomerang && sharing && best ? [[best.blob, "BOOMERANG", 0] as [Blob, "BOOMERANG", number]] : []),
       ];
       // Into the durable outbox: delivered whenever the cloud is reachable, even after a reload.
       setSaving({ total: files.length, pending: files.length });
@@ -621,7 +646,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
     if (!direct || !id || !image) return;
     setPrinting(true);
     // a failed print shows up for staff (booth status), not for the guest
-    agent.print(id, image, guest?.printCopies ?? 1).catch((e) => console.warn("print:", (e as Error).message));
+    agent.print(id, image, bought?.prints ?? guest?.printCopies ?? 1).then(() => (config?.printing?.here ? enqueuePrinted(id) : undefined)).catch((e) => console.warn("print:", (e as Error).message));
   };
   approveRef.current = approve;
 
@@ -647,11 +672,11 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
   }, [screen, reset, payQr]);
 
   useEffect(() => {
-    if (screen !== "done") return;
+    if (screen !== "done" || payQr) return; // the guest is paying on their phone; that has its own limit
     if (doneLeft <= 0) { reset("COMPLETED"); return; }
     const t = setTimeout(() => setDoneLeft((n) => n - 1), 1000);
     return () => clearTimeout(t);
-  }, [screen, doneLeft, reset]);
+  }, [screen, doneLeft, reset, payQr]);
 
   // ---------- pairing ----------
   const [pairError, setPairError] = useState("");
@@ -735,8 +760,8 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
       {screen === "paused" && (
         <Center>
           <p className="k-cap">{config?.event?.name ?? config?.booth.name}</p>
-          <h1 className="k-title">Be right back.</h1>
-          <p className="k-text">This booth is taking a short break. Please check again in a little while.</p>
+          <h1 className="k-title">{config?.paused ? "Be right back." : "Out of paper."}</h1>
+          <p className="k-text">{config?.paused ? "This booth is taking a short break. Please check again in a little while." : "It can't print right now, so it isn't taking payments. Please tell the staff, or check again in a little while."}</p>
         </Center>
       )}
 
@@ -785,7 +810,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
       {screen === "pay" && selfService && (
         <form className="k-panel k-ready k-pay" onSubmit={(e) => { e.preventDefault(); void redeem(); }}>
           <p className="k-cap k-eyebrow">{config?.event?.name}</p>
-          <h1 className="k-title">{peso(selfService.priceCentavos, selfService.currency)}</h1>
+          <h1 className="k-title">{payQr ? peso(payQr.amountCentavos, selfService.currency) : packages.length > 1 ? "Pick yours." : peso(packages[0]?.priceCentavos ?? selfService.priceCentavos, selfService.currency)}</h1>
           {payQr ? (<>
             <p className="k-text"><b>Scan with GCash, Maya or your bank app.</b> Photos start as soon as it's paid.</p>
             <img className="k-payqr" src={payQr.img} alt="QR code to pay" />
@@ -793,8 +818,18 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
             <div className="k-actions"><button className="k-btn ghost" type="button" onClick={() => reset("ABANDONED")}>Cancel</button></div>
           </>) : (<>
           <p className="k-text">{!payQrOn && !payVoucherOn ? <>Payment isn't set up at this booth yet. <b>Please ask the staff.</b></>
-            : <>One session, printed. {payQrOn && payVoucherOn ? <><b>Scan to pay</b>, or enter a voucher code from the counter.</> : payQrOn ? <><b>Scan to pay</b> with GCash, Maya or your bank app.</> : <><b>Enter the voucher code</b> from the counter.</>}</>}</p>
-          {payQrOn && <button className="k-btn big" type="button" onClick={() => void startQr()} disabled={paying}>Scan to pay</button>}
+            : <>{packages.length > 1 ? "" : packages[0] ? `One session: ${whatYouGet(packages[0])}. ` : "One session. "}{payQrOn && packages.length > 1 ? <><b>Tap one to pay by QR</b>{payVoucherOn && ", or enter a voucher code"}.</> : payQrOn && payVoucherOn ? <><b>Scan to pay</b>, or enter a voucher code from the counter.</> : payQrOn ? <><b>Scan to pay</b> with GCash, Maya or your bank app.</> : <><b>Enter the voucher code</b> from the counter.</>}</>}</p>
+          {packages.length > 1 && (
+            // tapping one pays for it by QR; without QR it's the price list (a voucher is for one package already)
+            <div className="k-choices k-packages">
+              {packages.map((p) => (
+                <button key={p.id} type="button" className="k-choice" onClick={() => void startQr(p.id)} disabled={paying || !payQrOn || p.outOfPaper}>
+                  <b>{peso(p.priceCentavos, selfService.currency)}</b><span>{p.name}</span><small>{p.outOfPaper ? "Out of paper" : whatYouGet(p)}</small>
+                </button>
+              ))}
+            </div>
+          )}
+          {payQrOn && packages.length <= 1 && <button className="k-btn big" type="button" onClick={() => void startQr(packages[0]?.id)} disabled={paying}>Scan to pay</button>}
           {payVoucherOn && <label className="k-voucher">
             <span className="k-cap">Voucher code</span>
             <input value={voucher} onChange={(e) => setVoucher(e.target.value.toUpperCase())} autoComplete="off" autoCapitalize="characters"
@@ -816,7 +851,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
             <h1 className="k-title small">How many photos?</h1>
             <div className="k-choices">
               {[1, 2, 3, 4].map((n) => (
-                <button key={n} type="button" className="k-choice num" onClick={() => choose(n, null)}>
+                <button key={n} type="button" className="k-choice num" onClick={() => choose(n, layouts.length === 1 ? layouts[0] : null)}>
                   <b>{n}</b><span>{n === 1 ? "photo" : "photos"}</span>
                 </button>
               ))}
@@ -824,7 +859,7 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
           </>) : (<>
             <h1 className="k-title small">Pick a layout</h1>
             <div className="k-choices">
-              {(["landscape", "grid"] as Layout[]).map((l) => (
+              {layouts.map((l) => (
                 <button key={l} type="button" className="k-choice" onClick={() => choose(choice.shots, l)}>
                   <LayoutThumb layout={l} shots={choice.shots} orientation={l === "grid" ? "portrait" : "landscape"} />
                   <span>{LAYOUT_NAME[l]}</span>
@@ -938,13 +973,30 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
 
       {screen === "done" && (
         // the photo on the left, the QR big on the right (stacked on portrait screens)
-        <div className={"k-done" + (qr ? " split" : "")}>
+        <div className={"k-done" + (qr ? " split" : "") + (selfService?.extraPrintCentavos || payQr || extraPaid.length ? " more" : "")}>
           <div className="k-done-photo">
             {design
               ? <img className="k-design final" src={design.url} alt="Your photos in the event design" />
               : <div className={`k-thumbs n${shots.length}`}>{shots.map((x, i) => <img key={x.url} src={x.url} alt={`Photo ${i + 1}`} />)}</div>}
+            {/* under the photo: beside the QR there's no room left for it */}
+            {!payQr && (<>
+              {extraPaid.length > 0 && <p className="k-print" role="status">Paid. {extraPaid.length === 1 ? "Your extra print is" : `Your ${extraPaid.length} extra prints are`} on the way.</p>}
+              {payError && <p className="k-error" role="alert">{payError}</p>}
+              {/* once the photo has arrived: that's what gets printed */}
+              {!!selfService?.extraPrintCentavos && online && printing && saving?.pending === 0 && (
+                <button className="k-btn ghost" type="button" onClick={() => void startExtra()} disabled={paying}>{paying ? "One moment…" : `One more print, ${peso(selfService.extraPrintCentavos, selfService.currency)}`}</button>
+              )}
+            </>)}
           </div>
           <div className="k-done-side">
+            {/* one QR at a time: the guest's photos, or the payment for one more print */}
+            {payQr && selfService ? (<>
+              <h1 className="k-title small">One more print, {peso(payQr.amountCentavos, selfService.currency)}</h1>
+              <p className="k-text"><b>Scan with GCash, Maya or your bank app.</b> It prints as soon as it&apos;s paid.</p>
+              <img className="k-payqr" src={payQr.img} alt="QR code to pay for one more print" />
+              <p className="k-cap" aria-live="polite">Waiting for payment · {Math.floor(qrLeft / 60)}:{String(qrLeft % 60).padStart(2, "0")}</p>
+              <button className="k-btn ghost" type="button" onClick={closeExtra}>Back to your photos</button>
+            </>) : (<>
             <h1 className="k-title small">That's a wrap!</h1>
             {qr && (
               <div className="k-qr big">
@@ -958,14 +1010,18 @@ export function Kiosk({ boothCode }: { boothCode: string }) {
             <div className="k-actions">
               <button className="k-btn big" type="button" onClick={() => reset("COMPLETED")}>Done</button>
             </div>
-            {reference && <p className="k-ref">Your reference: <b>{reference}</b></p>}
+            {(reference || extraPaid.length > 0) && <p className="k-ref">Your reference: <b>{[reference, ...extraPaid].filter(Boolean).join(", ")}</b></p>}
             <p className="k-cap">Clearing in {doneLeft}s</p>
+            </>)}
           </div>
         </div>
       )}
     </div>
   );
 }
+
+/** "2 prints + digital photos" */
+const whatYouGet = (p: Bought) => [p.prints ? `${p.prints} print${p.prints === 1 ? "" : "s"}` : "", p.digital ? "digital photos" : ""].filter(Boolean).join(" + ") || "photos on screen";
 
 /** A small picture of where the photos go on the print, for choosing a layout. */
 function LayoutThumb({ layout, shots, orientation }: { layout: Layout; shots: number; orientation: "landscape" | "portrait" }) {

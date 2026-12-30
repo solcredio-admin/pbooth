@@ -14,13 +14,13 @@ async function hashOf(config: KioskConfig | null, code: string) {
   return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The code, if it's good here and unused; it's used up from now on. */
+/** The code and what it buys, if it's good here and unused; it's used up from now on. */
 export async function offlineVoucher(config: KioskConfig | null, code: string) {
   const hash = await hashOf(config, code);
   const v = config?.event?.selfService?.offlineVouchers?.find((x) => x.hash === hash);
   if (!hash || !v || (v.expiresAt && Date.parse(v.expiresAt) <= Date.now()) || (await usedVouchers()).includes(hash)) return null;
   await useVoucher(hash);
-  return normalize(code).replace(/^(.{4})/, "$1-"); // as printed on the card: it's also what the guest quotes for help
+  return { package: v.package, code: normalize(code).replace(/^(.{4})/, "$1-") }; // as printed on the card: it's also what the guest quotes for help
 }
 
 export async function wasUsed(config: KioskConfig | null, code: string) {

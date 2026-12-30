@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable } from "@nestjs/common";
+import { HttpStatus, Inject, Injectable } from "@nestjs/common";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { PrismaService } from "../prisma.service.js";
@@ -6,10 +6,15 @@ import { AuditService } from "../audit/audit.service.js";
 import { ApiError, notFound } from "../common/errors.js";
 import { hashToken } from "../auth/tokens.js";
 import { newEnrollmentCode, normalizeEnrollmentCode } from "../booths/codes.js";
+import type { Prisma } from "../generated/prisma/client.js";
 import type { AuthedAdmin } from "../common/request.js";
 import type { EventScope } from "../events/events.service.js";
 import { isTop } from "../auth/roles.js";
 import { startOfDayIn } from "../events/tz.js";
+import { STATION_READY_SECONDS } from "../booths/status.js";
+import { CONFIG, type Config } from "../config.js";
+import { extraPrintPrice, outOfPaper, paperForExtras } from "./paper.js";
+import { gets, inOrder, offered, terms, type Terms } from "./packages.js";
 import { offlineHash } from "./vouchers.js";
 import { PaymongoService } from "./paymongo.service.js";
 
@@ -18,13 +23,16 @@ export const createVouchersSchema = z.object({
   count: z.number().int().min(1).max(200).default(1), // one-time codes per batch
   label: z.string().trim().max(60).transform((v) => v || null).nullish(),
   expiresAt: z.string().datetime().nullish(),
+  packageId: z.string().uuid().nullish(), // what it buys; none: Standard
   boothId: z.string().uuid().nullish(), // only this booth takes them, also without internet
 });
 
 const voucherSelect = {
   id: true, kind: true, hint: true, label: true, batch: true, uses: true, expiresAt: true, voidedAt: true, createdAt: true,
-  createdBy: { select: { username: true } }, booth: { select: { name: true } },
+  createdBy: { select: { username: true } }, booth: { select: { name: true } }, package: { select: { name: true } },
 } as const;
+// what an event sells
+const withPackages = { packages: inOrder, config: { select: { printEnabled: true, printCopies: true, galleryEnabled: true } } } as const;
 
 const LATE_MS = 60_000; // a QR payment may still settle this long after the QR ran out
 
@@ -34,7 +42,7 @@ const LATE_MS = 60_000; // a QR payment may still settle this long after the QR 
  */
 @Injectable()
 export class SelfServiceService {
-  constructor(private readonly db: PrismaService, private readonly audit: AuditService, private readonly paymongo: PaymongoService) {}
+  constructor(private readonly db: PrismaService, private readonly audit: AuditService, private readonly paymongo: PaymongoService, @Inject(CONFIG) private readonly cfg: Config) {}
 
   /** The event, if this user may manage its vouchers (cashiers: only their assigned events). */
   private async event(eventId: string, scope?: EventScope) {
@@ -58,7 +66,10 @@ export class SelfServiceService {
    * codes are sold at the cashier; unlimited codes are the owner's free sessions.
    */
   async createVouchers(eventId: string, body: z.infer<typeof createVouchersSchema>, by: AuthedAdmin, scope?: EventScope, ip?: string) {
-    await this.event(eventId, scope);
+    const e = await this.event(eventId, scope);
+    const pkg = await this.db.package.findFirst({ where: { eventId, ...(body.packageId ? { id: body.packageId, active: true } : { standard: true }) } });
+    if (!pkg) throw new ApiError(HttpStatus.BAD_REQUEST, "UNKNOWN_PACKAGE", "That package isn't sold at this event");
+    const sold = terms(pkg, { ...e, config: await this.db.eventConfig.findUnique({ where: { eventId } }) });
     if (body.kind === "UNLIMITED" && !isTop(by.role)) {
       throw new ApiError(HttpStatus.FORBIDDEN, "FORBIDDEN", "Only the owner makes unlimited (free session) codes");
     }
@@ -72,11 +83,11 @@ export class SelfServiceService {
       eventId, kind: body.kind, codeHash: hashToken(normalizeEnrollmentCode(code)), hint: code.slice(-4),
       label: body.label ?? (body.kind === "UNLIMITED" ? "Owner" : null), batch, createdById: by.id,
       expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,
-      boothId: body.boothId ?? null, offlineHash: body.boothId ? await offlineHash(code, body.boothId, eventId) : null,
+      packageId: pkg.id, boothId: body.boothId ?? null, offlineHash: body.boothId ? await offlineHash(code, body.boothId, eventId) : null,
     })));
     await this.db.voucher.createMany({ data: rows });
-    await this.audit.record({ actor: `admin:${by.id}`, action: "voucher.create", entityType: "event", entityId: eventId, ip, metadata: { kind: body.kind, count, batch, ...(body.boothId ? { boothId: body.boothId } : {}) } });
-    return { kind: body.kind, batch, label: rows[0].label, expiresAt: body.expiresAt ?? null, codes: [...codes] };
+    await this.audit.record({ actor: `admin:${by.id}`, action: "voucher.create", entityType: "event", entityId: eventId, ip, metadata: { kind: body.kind, count, batch, package: pkg.name, ...(body.boothId ? { boothId: body.boothId } : {}) } });
+    return { kind: body.kind, batch, label: rows[0].label, expiresAt: body.expiresAt ?? null, package: { name: sold.name, priceCentavos: sold.priceCentavos, prints: sold.prints }, codes: [...codes] };
   }
 
   async voidVoucher(eventId: string, voucherId: string, by: AuthedAdmin, scope?: EventScope, ip?: string) {
@@ -97,14 +108,16 @@ export class SelfServiceService {
         by: ["method"], where: { eventId, status: "PAID", ...(since ? { paidAt: { gte: since } } : {}) },
         _count: { _all: true }, _sum: { amountCentavos: true },
       });
-      const byMethod = Object.fromEntries(rows.map((r) => [r.method, { sessions: r._count._all, amountCentavos: r._sum.amountCentavos ?? 0 }]));
+      const extras = await this.db.payment.count({ where: { eventId, status: "PAID", printSessionId: { not: null }, ...(since ? { paidAt: { gte: since } } : {}) } }); // money, but not sessions; always by QR
+      const byMethod = Object.fromEntries(rows.map((r) => [r.method, { sessions: r._count._all - (r.method === "QR" ? extras : 0), amountCentavos: r._sum.amountCentavos ?? 0 }]));
       const amountCentavos = rows.reduce((a, r) => a + (r._sum.amountCentavos ?? 0), 0);
-      const sessions = rows.reduce((a, r) => a + r._count._all, 0);
+      const sessions = rows.reduce((a, r) => a + r._count._all, 0) - extras;
       const complimentary = await this.db.payment.count({ where: { eventId, status: "PAID", amountCentavos: 0, ...(since ? { paidAt: { gte: since } } : {}) } });
-      return { sessions, complimentary, amountCentavos, byMethod };
+      return { sessions, complimentary, extraPrints: extras, amountCentavos, byMethod };
     };
-    const [all, today, vouchersLeft] = await Promise.all([
+    const [all, today, packages, vouchersLeft] = await Promise.all([
       sum(), sum(startOfDay),
+      this.db.payment.groupBy({ by: ["packageName"], where: { eventId, status: "PAID", printSessionId: null, method: { not: "FREE" } }, _count: { _all: true }, _sum: { amountCentavos: true } }),
       this.db.voucher.count({ where: { eventId, kind: "ONE_TIME", uses: 0, voidedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } }),
     ]);
     const share = (c: number) => (e.partnerSharePercent ? Math.round((c * e.partnerSharePercent) / 100) : 0);
@@ -113,6 +126,7 @@ export class SelfServiceService {
       all: { ...all, partnerShareCentavos: share(all.amountCentavos) },
       today: { ...today, partnerShareCentavos: share(today.amountCentavos) },
       partner: e.partnerName || e.partnerSharePercent ? { name: e.partnerName, percent: e.partnerSharePercent ?? 0 } : null,
+      byPackage: packages.map((p) => ({ name: p.packageName, sessions: p._count._all, amountCentavos: p._sum.amountCentavos ?? 0 })).sort((a, b) => b.amountCentavos - a.amountCentavos), // name null: from before packages
       unusedOneTimeVouchers: vouchersLeft,
     };
   }
@@ -123,7 +137,7 @@ export class SelfServiceService {
    * (checked atomically); unlimited codes are free and recorded with amount 0.
    */
   async redeem(boothId: string, code: string, ip?: string) {
-    const live = await this.db.eventBooth.findFirst({ where: { boothId, event: { status: "ACTIVE" } }, include: { event: true } });
+    const live = await this.db.eventBooth.findFirst({ where: { boothId, event: { status: "ACTIVE" } }, include: { event: { include: withPackages } } });
     if (!live) throw new ApiError(HttpStatus.CONFLICT, "NO_LIVE_EVENT", "This booth isn't serving a live event");
     const e = live.event;
     if (e.kind !== "SELF_SERVICE" || e.freeSessions) throw new ApiError(HttpStatus.CONFLICT, "NO_PAYMENT_NEEDED", "This booth doesn't need a voucher");
@@ -134,6 +148,9 @@ export class SelfServiceService {
       await this.audit.record({ actor: `booth:${boothId}`, action: "voucher.redeem.failed", entityType: "event", entityId: e.id, ip });
       throw bad();
     }
+    // what it was sold for, also when that isn't sold any more
+    const bought = this.boughtWith(e, v.packageId);
+    if (await outOfPaper(this.db, boothId, e.id, bought.prints)) throw new ApiError(HttpStatus.CONFLICT, "OUT_OF_PAPER", "This booth is out of paper");
     // together: a code that's used always has its payment, which a booth that missed this answer looks for (claimOffline)
     const p = await this.db.$transaction(async (tx) => {
       if (v.kind === "ONE_TIME") {
@@ -144,48 +161,58 @@ export class SelfServiceService {
       }
       return tx.payment.create({
         data: {
-          eventId: e.id, boothId, reference: newEnrollmentCode(), method: "VOUCHER", status: "PAID", voucherId: v.id, currency: e.currency, paidAt: new Date(),
-          amountCentavos: v.kind === "ONE_TIME" && !v.complimentary ? e.priceCentavos : 0, // sold at the counter; unlimited and replacement codes are complimentary
+          eventId: e.id, boothId, reference: newEnrollmentCode(), method: "VOUCHER", status: "PAID", voucherId: v.id, currency: e.currency, paidAt: new Date(), ...this.sale(bought),
+          amountCentavos: v.kind === "ONE_TIME" && !v.complimentary ? bought.priceCentavos : 0, // sold at the counter; unlimited and replacement codes are complimentary
         },
       });
     });
     await this.audit.record({ actor: `booth:${boothId}`, action: "voucher.redeem", entityType: "voucher", entityId: v.id, ip, metadata: { paymentId: p.id } });
-    return { paymentId: p.id, reference: p.reference, complimentary: p.amountCentavos === 0 };
+    return { paymentId: p.id, reference: p.reference, complimentary: p.amountCentavos === 0, package: gets(bought) };
   }
+
+  /** The package a voucher is for (none: Standard, as every voucher was before packages). */
+  private boughtWith(e: Prisma.EventGetPayload<{ include: typeof withPackages }>, packageId: string | null) {
+    return terms(e.packages.find((p) => (packageId ? p.id === packageId : p.standard))!, e);
+  }
+
+  /** Kept with the payment: changing or removing the package later doesn't change this sale. */
+  private sale(t: Terms) { return { packageId: t.id, packageName: t.name, prints: t.prints, digital: t.digital }; }
 
   /**
    * When a session starts on a self-service event: paid events need a paid, unused payment for
    * this event; free-session events record a FREE entry so reports count them.
    */
-  async claimForSession(eventId: string, boothId: string, sessionId: string, at: Date, paymentId?: string, voucherCode?: string, ip?: string) {
-    const e = await this.db.event.findUniqueOrThrow({ where: { id: eventId } });
-    if (e.kind !== "SELF_SERVICE") return;
+  async claimForSession(eventId: string, boothId: string, sessionId: string, at: Date, paymentId?: string, voucherCode?: string, ip?: string): Promise<{ digital: boolean }> {
+    const e = await this.db.event.findUniqueOrThrow({ where: { id: eventId }, include: withPackages });
+    if (e.kind !== "SELF_SERVICE") return { digital: true };
     if (e.freeSessions) {
       // skipDuplicates: the server may have died after this and before the session was saved; the kiosk sends it again
       await this.db.payment.createMany({ data: { eventId, boothId, sessionId, reference: newEnrollmentCode(), method: "FREE", status: "PAID", amountCentavos: 0, currency: e.currency, paidAt: new Date() }, skipDuplicates: true });
-      return;
+      return { digital: true };
     }
     const required = () => new ApiError(HttpStatus.PAYMENT_REQUIRED, "PAYMENT_REQUIRED", "This session hasn't been paid for");
     if (!paymentId && voucherCode) paymentId = await this.claimOffline(e, boothId, sessionId, voucherCode, at, ip);
     if (!paymentId) throw required();
-    const { count } = await this.db.payment.updateMany({ where: { id: paymentId, eventId, status: "PAID", OR: [{ sessionId: null }, { sessionId }] }, data: { sessionId } }); // or: a retry
+    const { count } = await this.db.payment.updateMany({ where: { id: paymentId, eventId, status: "PAID", printSessionId: null, OR: [{ sessionId: null }, { sessionId }] }, data: { sessionId } }); // or: a retry
     if (!count) throw required();
+    return { digital: (await this.db.payment.findUniqueOrThrow({ where: { id: paymentId }, select: { digital: true } })).digital !== false };
   }
 
   /**
    * A code the booth took without internet, arriving with its session. The guest has been served, so one that
    * was voided or ran out meanwhile still counts; one that was already used doesn't.
    */
-  private async claimOffline(e: { id: string; priceCentavos: number; currency: string }, boothId: string, sessionId: string, code: string, at: Date, ip?: string) {
+  private async claimOffline(e: Prisma.EventGetPayload<{ include: typeof withPackages }>, boothId: string, sessionId: string, code: string, at: Date, ip?: string) {
     const v = await this.db.voucher.findUnique({ where: { codeHash: hashToken(normalizeEnrollmentCode(code)) } });
     if (!v || v.eventId !== e.id || v.boothId !== boothId || v.kind !== "ONE_TIME" || !v.offlineHash) {
       await this.audit.record({ actor: `booth:${boothId}`, action: "voucher.redeem.failed", entityType: "event", entityId: e.id, ip, metadata: { offline: true } });
       return;
     }
+    const bought = this.boughtWith(e, v.packageId);
     const p = await this.db.$transaction(async (tx) => {
       const { count } = await tx.voucher.updateMany({ where: { id: v.id, uses: 0 }, data: { uses: 1 } });
       if (!count) return null;
-      return tx.payment.create({ data: { eventId: e.id, boothId, sessionId, reference: newEnrollmentCode(), method: "VOUCHER", status: "PAID", voucherId: v.id, currency: e.currency, paidAt: at, amountCentavos: v.complimentary ? 0 : e.priceCentavos } });
+      return tx.payment.create({ data: { eventId: e.id, boothId, sessionId, reference: newEnrollmentCode(), method: "VOUCHER", status: "PAID", voucherId: v.id, currency: e.currency, paidAt: at, ...this.sale(bought), amountCentavos: v.complimentary ? 0 : bought.priceCentavos } });
     });
     if (p) {
       await this.audit.record({ actor: `booth:${boothId}`, action: "voucher.redeem", entityType: "voucher", entityId: v.id, ip, metadata: { paymentId: p.id, offline: true } });
@@ -199,20 +226,45 @@ export class SelfServiceService {
 
   // ---------- QR payments (PayMongo) ----------
 
-  /** At the booth: a QR for this booth's live self-service event, for exactly its price. */
-  async startQr(boothId: string, ip?: string) {
-    const live = await this.db.eventBooth.findFirst({ where: { boothId, event: { status: "ACTIVE" } }, include: { event: true } });
+  /** At the booth: a QR for one package of its live self-service event, for exactly its price. */
+  async startQr(boothId: string, packageId?: string, ip?: string) {
+    const live = await this.db.eventBooth.findFirst({ where: { boothId, event: { status: "ACTIVE" } }, include: { event: { include: withPackages } } });
     if (!live) throw new ApiError(HttpStatus.CONFLICT, "NO_LIVE_EVENT", "This booth isn't serving a live event");
     const e = live.event;
     if (e.kind !== "SELF_SERVICE" || e.freeSessions) throw new ApiError(HttpStatus.CONFLICT, "NO_PAYMENT_NEEDED", "This booth doesn't need a payment");
     if (!e.acceptQr) throw new ApiError(HttpStatus.CONFLICT, "QR_OFF", "This booth doesn't take QR payment");
     if (!this.paymongo.enabled) throw new ApiError(HttpStatus.SERVICE_UNAVAILABLE, "QR_NOT_CONFIGURED", "QR payment isn't set up on the server");
-    const qr = await this.paymongo.createQr(e.priceCentavos, `pbooth · ${e.name}`.slice(0, 200));
+    const sells = offered(e);
+    const bought = packageId ? sells.find((p) => p.id === packageId) : sells[0]; // none: a kiosk page from before packages
+    if (!bought) throw new ApiError(HttpStatus.CONFLICT, "PACKAGE_OFF", "That isn't sold here any more");
+    if (await outOfPaper(this.db, boothId, e.id, bought.prints)) throw new ApiError(HttpStatus.CONFLICT, "OUT_OF_PAPER", "This booth is out of paper");
+    return { ...(await this.newQr(boothId, e, bought.priceCentavos, { bought }, ip)), package: gets(bought) };
+  }
+
+  /** On the done screen: a QR for one more print of the session that just ended. It prints by itself once it's paid (confirm). */
+  async startExtraPrint(boothId: string, sessionId: string, ip?: string) {
+    const live = await this.db.eventBooth.findFirst({ where: { boothId, event: { status: "ACTIVE" } }, include: { event: { include: { config: true } } } });
+    const price = live && extraPrintPrice(live.event, this.paymongo.enabled);
+    if (!live || !price) throw new ApiError(HttpStatus.CONFLICT, "EXTRA_PRINTS_OFF", "This booth doesn't sell extra prints");
+    // everything a print needs is there before anyone pays for it
+    if (!(await this.design(this.db, { boothId, eventId: live.eventId, sessionId }))) throw new ApiError(HttpStatus.CONFLICT, "PHOTO_UNKNOWN", "The photo hasn't arrived yet; retry shortly");
+    if (!(await paperForExtras(this.db, boothId, live.eventId))) throw new ApiError(HttpStatus.CONFLICT, "OUT_OF_PAPER", "This booth is low on paper");
+    const ready = await this.db.station.count({ where: { enabled: true, ready: true, lastPollAt: { gt: new Date(Date.now() - STATION_READY_SECONDS * 1000) }, booths: { some: { boothId } } } });
+    if (!ready) throw new ApiError(HttpStatus.CONFLICT, "NO_STATION_READY", "No printer is ready right now");
+    return this.newQr(boothId, live.event, price, { printSessionId: sessionId }, ip);
+  }
+
+  private design(db: Prisma.TransactionClient, at: { boothId: string; eventId: string; sessionId: string }) {
+    return db.photo.findFirst({ where: { ...at, kind: "DESIGN", status: { in: ["UPLOADED", "PROCESSING", "PROCESSED"] } }, orderBy: { createdAt: "desc" }, select: { id: true } });
+  }
+
+  private async newQr(boothId: string, e: { id: string; name: string; currency: string }, amountCentavos: number, { bought, printSessionId }: { bought?: Terms; printSessionId?: string }, ip?: string) {
+    const qr = await this.paymongo.createQr(amountCentavos, `pbooth · ${e.name}${printSessionId ? " · extra print" : ` · ${bought!.name}`}`.slice(0, 200));
     const p = await this.db.payment.create({
-      data: { eventId: e.id, boothId, reference: newEnrollmentCode(), method: "QR", status: "PENDING", amountCentavos: e.priceCentavos, currency: e.currency, provider: "paymongo", providerRef: qr.intentId, expiresAt: qr.expiresAt },
+      data: { eventId: e.id, boothId, printSessionId, ...(bought ? this.sale(bought) : {}), reference: newEnrollmentCode(), method: "QR", status: "PENDING", amountCentavos, currency: e.currency, provider: "paymongo", providerRef: qr.intentId, expiresAt: qr.expiresAt },
     });
-    await this.audit.record({ actor: `booth:${boothId}`, action: "payment.qr.create", entityType: "payment", entityId: p.id, ip, metadata: { amount: e.priceCentavos } });
-    return { paymentId: p.id, reference: p.reference, qr: qr.qr, expiresAt: qr.expiresAt, amountCentavos: e.priceCentavos, currency: e.currency };
+    await this.audit.record({ actor: `booth:${boothId}`, action: "payment.qr.create", entityType: "payment", entityId: p.id, ip, metadata: { amount: amountCentavos, ...(printSessionId ? { extraPrintOf: printSessionId } : {}) } });
+    return { paymentId: p.id, reference: p.reference, qr: qr.qr, expiresAt: qr.expiresAt, amountCentavos, currency: e.currency };
   }
 
   /** At the booth: is this booth's QR payment paid yet? (checks with PayMongo while pending) */
@@ -247,13 +299,20 @@ export class SelfServiceService {
    * The one place a QR payment becomes PAID: PayMongo says succeeded, for exactly our amount.
    * A payment can settle just after its QR ran out, so it stays PENDING for LATE_MS more, and even an
    * EXPIRED one is checked again when PayMongo reports it. No session starts, so it's flagged for a refund.
+   * An extra print goes into the line together with its payment, so it's printed once, whatever happens to the booth.
+   * Found out too late (the guest is long gone), it isn't printed but flagged for a refund.
    */
-  private async confirm(p: { id: string; status: string; providerRef: string | null; amountCentavos: number; currency: string; expiresAt: Date | null }) {
+  private async confirm(p: { id: string; eventId: string; boothId: string | null; printSessionId: string | null; status: string; providerRef: string | null; amountCentavos: number; currency: string; expiresAt: Date | null }) {
     if ((p.status !== "PENDING" && p.status !== "EXPIRED") || !p.providerRef) return p.status;
     const open = { id: p.id, status: { in: ["PENDING" as const, "EXPIRED" as const] } };
     const st = await this.paymongo.status(p.providerRef);
     if (st.status === "succeeded" && st.amount === p.amountCentavos && st.currency === p.currency) {
-      await this.db.payment.updateMany({ where: open, data: { status: "PAID", paidAt: new Date() } });
+      await this.db.$transaction(async (tx) => {
+        const { count } = await tx.payment.updateMany({ where: open, data: { status: "PAID", paidAt: new Date() } });
+        if (!count || !p.printSessionId || !p.boothId || (p.expiresAt && p.expiresAt.getTime() < Date.now() - LATE_MS)) return;
+        const photo = await this.design(tx, { boothId: p.boothId, eventId: p.eventId, sessionId: p.printSessionId });
+        if (photo) await tx.printJob.create({ data: { id: p.id, boothId: p.boothId, eventId: p.eventId, photoId: photo.id, copies: 1, expiresAt: new Date(Date.now() + this.cfg.PRINT_WAIT_MINUTES * 60_000) } });
+      });
       await this.audit.record({ actor: "paymongo", action: "payment.paid", entityType: "payment", entityId: p.id, metadata: { amount: st.amount } });
       return "PAID";
     }

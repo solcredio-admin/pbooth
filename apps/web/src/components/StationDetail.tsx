@@ -36,7 +36,7 @@ export function StationDetail({ station: s, all, jobs, origin }: { station: Stat
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const v = (k: string) => String(f.get(k) ?? "");
-    if (await run("PATCH", `/stations/${s.id}`, { name: v("name"), enabled: f.get("enabled") === "on", printerName: v("printerName") || null, paperSize: v("paperSize"), orientation: v("orientation") })) setStatus({ ok: true, text: "Saved. Used from the next print." });
+    if (await run("PATCH", `/stations/${s.id}`, { name: v("name"), enabled: f.get("enabled") === "on", printerName: v("printerName") || null, paperSize: v("paperSize"), orientation: v("orientation"), sheetsPerPack: v("sheetsPerPack") ? Number(v("sheetsPerPack")) : null })) setStatus({ ok: true, text: "Saved. Used from the next print." });
   };
 
   return (
@@ -59,7 +59,7 @@ export function StationDetail({ station: s, all, jobs, origin }: { station: Stat
           <section className="host" aria-labelledby="set">
             <div className="host-head"><span className="cap">Used for every booth that prints here</span><h2 id="set">Printer</h2></div>
             <div className="panel">
-              <form className="form" onSubmit={save} inert={readOnly || undefined} key={`${s.name}${s.enabled}${s.printerName}${s.paperSize}${s.orientation}`}>
+              <form className="form" onSubmit={save} inert={readOnly || undefined} key={`${s.name}${s.enabled}${s.printerName}${s.paperSize}${s.orientation}${s.sheetsPerPack}`}>
                 <div className="fields">
                   <label className="field"><span>Station name</span><input name="name" defaultValue={s.name} maxLength={80} required /><span className="hint">Guests see it: &ldquo;Collect it at {s.name}&rdquo;.</span></label>
                   <label className="field"><span>Printer</span>
@@ -76,6 +76,7 @@ export function StationDetail({ station: s, all, jobs, origin }: { station: Stat
                   <label className="field"><span>Print orientation</span>
                     <select name="orientation" defaultValue={s.orientation}><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select>
                   </label>
+                  <label className="field"><span>Sheets per pack</span><input name="sheetsPerPack" type="number" min={1} max={5000} defaultValue={s.sheetsPerPack ?? ""} /><span className="hint">Paper and ink come together: the number on the box. A strip design uses one sheet for two strips.</span></label>
                   <label className="check wide"><input type="checkbox" name="enabled" defaultChecked={s.enabled} /><span>Takes prints (switch off to pause it: what it has finishes, the rest goes to other stations or waits)</span></label>
                 </div>
                 <div className="form-foot">{!readOnly && <button className="btn" type="submit" disabled={busy}>Save</button>}<span className={"cap status " + (status?.ok ? "ok" : "bad")} role="status">{status?.text}</span></div>
@@ -95,6 +96,21 @@ export function StationDetail({ station: s, all, jobs, origin }: { station: Stat
           </section>}
         </div>
         <aside className="detail-side" aria-label="Station status">
+          <section className="side-card" aria-labelledby="side-paper">
+            <h2 id="side-paper">Paper and ink</h2>
+            <p>{s.sheetsLeft === null ? "Not counted." : <b className={s.paperLow ? "err-text" : undefined}>{s.sheetsLeft === 0 ? "Empty" : `${s.sheetsLeft} sheet${s.sheetsLeft === 1 ? "" : "s"} left${s.paperLow ? ", running low" : ""}`}</b>}</p>
+            <p className="cap">{s.sheetsLeft === null ? "Enter what's in the printer to start counting. You get an alert before it runs out." : "One off per sheet printed. When there isn't enough for a guest's copies, paid booths that only print here stop selling."}</p>
+            {!readOnly && (
+              <form className="form" key={`${s.sheetsPerPack}`} onSubmit={async (e) => { e.preventDefault(); await run("POST", `/stations/${s.id}/refill`, { sheets: Number(new FormData(e.currentTarget).get("sheets")) }); }}>
+                <label className="field"><span>Sheets in the printer now</span><input name="sheets" type="number" min={0} max={5000} required defaultValue={s.sheetsPerPack ?? ""} /></label>
+                <div className="actions start">
+                  <button className="btn" type="submit" disabled={busy}>{s.sheetsLeft === null ? "Start counting" : "Refilled"}</button>
+                  <button className="btn ghost" type="button" disabled={busy || !s.online || !s.enabled} onClick={async () => { if (await run("POST", `/stations/${s.id}/test-print`)) setStatus({ ok: true, text: "Test print sent. It uses one sheet." }); }}>Test print</button>
+                  {s.sheetsLeft !== null && <button className="plain cap" type="button" disabled={busy} onClick={() => run("POST", `/stations/${s.id}/refill`, { sheets: null })}>Stop counting</button>}
+                </div>
+              </form>
+            )}
+          </section>
           <section className="side-card" aria-labelledby="side-pc">
             <h2 id="side-pc">Computer</h2>
             {s.computer ? (

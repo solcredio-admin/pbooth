@@ -3,8 +3,8 @@
 Everything pbooth knows is in two places: the **database** (events, booths, accounts, sales) and the **R2 bucket**
 (photos, and a database backup a day under `backups/`). The server itself holds only `docker-compose.yml` and `.env`.
 
-Keep outside the server, in a password manager: `POSTGRES_PASSWORD`, the four `S3_*` values, `PAYMONGO_SECRET_KEY`
-and `TELEGRAM_BOT_TOKEN`. Without the `S3_*` values, the backups can't be reached from a new server.
+Keep outside the server, in a password manager: `POSTGRES_PASSWORD`, the four `S3_*` values, `PAYMONGO_SECRET_KEY`,
+`TELEGRAM_BOT_TOKEN` and `RESEND_API_KEY`. Without the `S3_*` values, the backups can't be reached from a new server.
 
 ## Moving pbooth to another server
 
@@ -83,6 +83,7 @@ A guest paying by QR or redeeming a voucher at that moment tries again. Do it be
 |---|---|---|
 | `PAYMONGO_SECRET_KEY` | Take payments and **refund money** from the PayMongo account, read its payments | Make the new key in PayMongo, put it in `.env`, restart, pay once at a booth, then delete the old one. Both must belong to the same account, or payments still open and refunds of older ones fail |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read, replace and **delete every photo and backup** in the bucket, so also everything in the database | Make a second R2 token (same bucket, Object Read & Write), put it in `.env`, restart, run the storage check, then delete the old token. Gallery pages already open need a refresh once the old one is gone |
+| `RESEND_API_KEY` | Send email as pbooth | Make a new key at Resend (sending only), put it in `.env`, restart, delete the old one. After restoring an old backup, erase again any booking erased since that backup |
 | `TELEGRAM_BOT_TOKEN` | Post as the bot and read what's written to it | @BotFather → *Revoke current token*. The old one stops **at once**, so put the new one in `.env` right away; alerts that couldn't be sent are tried again for an hour. The chats stay |
 | `POSTGRES_PASSWORD` | Nothing from outside: the database has no open port. On the server: everything | The database keeps its own copy, so change both (below) |
 | An account's password | What that role can do | Settings → Users, or `admin:reset-password`. Signs that person out everywhere |

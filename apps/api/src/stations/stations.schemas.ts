@@ -6,7 +6,9 @@ const settings = {
   printerName: z.string().trim().max(160).nullable(),
   paperSize: z.enum(["4x6", "2x6", "5x7"]),
   orientation: z.enum(["portrait", "landscape"]),
+  sheetsPerPack: z.number().int().min(1).max(5000).nullable(),
 };
+export const refillSchema = z.object({ sheets: z.number().int().min(0).max(5000).nullable() });
 export const createStationSchema = z.object({ name: settings.name });
 export const updateStationSchema = z.object(settings).partial();
 export const boothStationsSchema = z.object({ stationIds: z.array(z.string().uuid()).max(20).refine((a) => new Set(a).size === a.length, "A station is listed twice"), mode: z.enum(["FIXED", "ROTATE"]).optional() });

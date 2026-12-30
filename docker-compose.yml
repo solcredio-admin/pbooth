@@ -31,6 +31,9 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
       # QR payments (PayMongo). Empty = vouchers only.
       PAYMONGO_SECRET_KEY: ${PAYMONGO_SECRET_KEY:-}
+      # Email for bookings (Resend). Empty = no email, copy the links by hand.
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
       # Telegram alerts for self-service booths. Empty = alerts are only listed in the admin.
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     ports:

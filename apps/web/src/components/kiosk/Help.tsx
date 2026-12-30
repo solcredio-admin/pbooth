@@ -14,13 +14,13 @@ export function Help({ onClose }: { onClose: () => void }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [sent, setSent] = useState<{ reference: string | null } | null>(null);
+  const [sent, setSent] = useState<{ reference: string | null; supportEmail: string | null } | null>(null);
   useEffect(() => { void kioskFetch<{ items: Recent[] }>("GET", "/kiosk/help").then((r) => { if (r.ok) setRecent(r.data.items); }); }, []);
-  useEffect(() => { if (!sent) return; const t = setTimeout(onClose, 20_000); return () => clearTimeout(t); }, [sent, onClose]);
+  useEffect(() => { if (!sent) return; const t = setTimeout(onClose, sent.supportEmail ? 60_000 : 20_000); return () => clearTimeout(t); }, [sent, onClose]);
   const ask = async (by: { reference?: string; paymentId?: string }) => {
     if (busy) return;
     setBusy(true); setError("");
-    const r = await kioskFetch<{ reference: string | null }>("POST", "/kiosk/help", { reason, ...by });
+    const r = await kioskFetch<{ reference: string | null; supportEmail: string | null }>("POST", "/kiosk/help", { reason, ...by });
     setBusy(false);
     if (r.ok) return setSent(r.data);
     setError(r.status === 0 ? "No internet right now. Please ask the staff." : r.status === 429 ? "Too many requests. Please ask the staff."
@@ -32,6 +32,7 @@ export function Help({ onClose }: { onClose: () => void }) {
       <h1 className="k-title small">Thanks.</h1>
       <p className="k-text">The staff have been notified. Please show them this screen{sent.reference ? " or your reference" : ""}.</p>
       {sent.reference && <p className="k-ref big">Ref <b>{sent.reference}</b></p>}
+      {sent.supportEmail && <p className="k-text">Or email <b>{sent.supportEmail}</b>{sent.reference ? " with your reference" : ""}.</p>}
       <button className="k-btn big" type="button" onClick={onClose}>Done</button>
     </div>
   );

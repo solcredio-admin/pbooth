@@ -19,6 +19,7 @@ enum AdminRole {
   EVENTS // events: create, edit, run, vouchers, galleries; sees booths and stations
   BOOTHS // "Hardware admin": booths and stations; sees events
   KIOSK // "Kiosk admin": opens the kiosks of the events assigned to them, nothing else
+  PARTNER // a venue's owner: sees the sales, share, statements and booth status of their locations
 }
 
 // MANAGED: a dated event you run (weddings, parties). SELF_SERVICE: a booth left running at a
@@ -40,6 +41,7 @@ model Admin {
   sessions     AdminSession[]
   cashierOf    EventCashier[]
   kioskOf      EventKiosk[]
+  partnerOf    EventPartner[]
   vouchers     Voucher[]
 }
 
@@ -86,6 +88,7 @@ model Event {
   // Self-service: what a paid session costs (centavos; ₱150 = 15000). A paid session includes prints.
   priceCentavos       Int             @default(15000)
   currency            String          @default("PHP")
+  extraPrintCentavos  Int? // self-service: one more copy after a session, by QR only; null = not offered
   // Self-service free mode: no payment, no print, QR gallery only.
   freeSessions        Boolean         @default(false)
   // How paying guests may pay: vouchers from the counter, PayMongo QR, or both (at least one).
@@ -108,11 +111,16 @@ model Event {
   galleries           Gallery[]
   cashiers            EventCashier[]
   kioskAdmins         EventKiosk[]
+  partners            EventPartner[]
+  packages            Package[]
   vouchers            Voucher[]
   payments            Payment[]
   refundRequests      RefundRequest[]
   printJobs           PrintJob[]
   frames              EventFrame[]
+  statements          Statement[]
+  booking             Booking?
+  days                LocationDay[]
 
   @@index([status, startsAt])
   @@index([startsAt])
@@ -384,6 +392,17 @@ model EventKiosk {
   @@index([adminId])
 }
 
+// Venue owners and the locations whose numbers they may see.
+model EventPartner {
+  eventId String @db.Uuid
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  adminId String @db.Uuid
+  admin   Admin  @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, adminId])
+  @@index([adminId])
+}
+
 // Cashier accounts and the self-service events they may manage.
 model EventCashier {
   eventId String @db.Uuid
@@ -393,6 +412,25 @@ model EventCashier {
 
   @@id([eventId, adminId])
   @@index([adminId])
+}
+
+// What a guest can buy at a self-service event. Every event has one Standard package from the start.
+model Package {
+  id            String    @id @default(uuid()) @db.Uuid
+  eventId       String    @db.Uuid
+  event         Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  name          String
+  standard      Boolean   @default(false) // one per event (a partial unique index); vouchers without a package are for this one
+  priceCentavos Int? // null: the event's price (Standard)
+  prints        Int? // 0-5; null: the event's copies (Standard)
+  digital       Boolean   @default(true) // the QR gallery
+  layouts       String[] // empty: any
+  position      Int       @default(0)
+  active        Boolean   @default(true) // off: not sold any more, but its vouchers still work
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  vouchers      Voucher[]
+
+  @@index([eventId, position])
 }
 
 enum VoucherKind {
@@ -419,6 +457,8 @@ model Voucher {
   boothId       String?     @db.Uuid
   booth         Booth?      @relation(fields: [boothId], references: [id], onDelete: SetNull)
   offlineHash   String?
+  packageId     String?     @db.Uuid // null: Standard
+  package       Package?    @relation(fields: [packageId], references: [id], onDelete: SetNull)
   createdById   String?     @db.Uuid
   createdBy     Admin?      @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt     DateTime    @default(now()) @db.Timestamptz(3)
@@ -449,12 +489,18 @@ model Payment {
   eventId        String          @db.Uuid
   event          Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
   boothId        String?         @db.Uuid
-  sessionId      String?         @unique @db.Uuid
+  sessionId      String?         @unique @db.Uuid // the session it started
+  printSessionId String?         @db.Uuid // set: it bought one more print of this session, never a session (its PrintJob has the payment's id)
   reference      String          @unique // "7K3M-Q9TX": what the guest quotes when asking for help
   method         PaymentMethod
   status         PaymentStatus   @default(PENDING)
   amountCentavos Int
   currency       String          @default("PHP")
+  // What was bought, as it was then: changing a package never changes a past sale. null: from before packages.
+  packageId      String?         @db.Uuid
+  packageName    String?
+  prints         Int?
+  digital        Boolean?
   voucherId      String?         @db.Uuid
   voucher        Voucher?        @relation(fields: [voucherId], references: [id], onDelete: SetNull)
   provider       String? // e.g. "paymongo" (phase 9)
@@ -553,6 +599,9 @@ model Station {
   ready               Boolean        @default(false)
   lastError           String?
   printers            Json?
+  // Printers don't report paper: counted here, one off per sheet printed. null = not counted.
+  sheetsLeft          Int?
+  sheetsPerPack       Int?
   lastClaimAt         DateTime?      @db.Timestamptz(3) // whose turn it is when rotating
   createdAt           DateTime       @default(now()) @db.Timestamptz(3)
   booths              BoothStation[]
@@ -586,9 +635,9 @@ model PrintJob {
   id              String      @id @db.Uuid
   boothId         String?     @db.Uuid
   booth           Booth?      @relation(fields: [boothId], references: [id], onDelete: SetNull)
-  eventId         String      @db.Uuid
-  event           Event       @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  photoId         String      @db.Uuid
+  eventId         String?     @db.Uuid // null: a test print
+  event           Event?      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  photoId         String?     @db.Uuid // null: a test print, or one the booth printed directly
   copies          Int
   strip           Boolean     @default(false) // a 2x6 strip: the station prints it twice on one sheet
   status          PrintStatus @default(WAITING)
@@ -651,4 +700,97 @@ model Command {
 
   @@index([boothId, createdAt])
   @@index([stationId, createdAt])
+}
+
+// What the owner sets once for the whole installation: one row, id 1.
+enum BookingStatus {
+  REQUESTED // from the public form
+  QUOTED // price and deposit link sent; holds the booth until quoteExpiresAt
+  CONFIRMED // deposit paid, event made
+  EXPIRED // the quote ran out
+  DECLINED
+}
+
+// Someone asking for a booth at their event. The only place clients' own details are kept on purpose: they're
+// erased by themselves after eraseAfter, or at once with the erase button (then erasedAt is set and they're null).
+model Booking {
+  id              String        @id @default(uuid()) @db.Uuid
+  token           String        @unique // their private page: /book/<token>
+  status          BookingStatus @default(REQUESTED)
+  name            String?
+  email           String?
+  phone           String?
+  eventName       String?
+  venueName       String?
+  venueAddress    String?
+  notes           String?
+  startsAt        DateTime      @db.Timestamptz(3)
+  endsAt          DateTime      @db.Timestamptz(3)
+  timeZone        String
+  consentAt       DateTime      @db.Timestamptz(3) // agreed to the privacy notice
+  boothId         String?       @db.Uuid
+  message         String? // ours, with the quote
+  totalCentavos   Int?
+  depositCentavos Int?
+  quotedAt        DateTime?     @db.Timestamptz(3)
+  quoteExpiresAt  DateTime?     @db.Timestamptz(3)
+  linkIds         String[] // PayMongo links made for it, the current one last
+  linkPaid        Int[] // seen paid on each of linkIds, in centavos
+  linkUrl         String?
+  paidCentavos    Int           @default(0)
+  depositPaidAt   DateTime?     @db.Timestamptz(3)
+  attention       String? // paid, but something needs a person
+  eventId         String?       @unique @db.Uuid
+  event           Event?        @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  remindedQuoteAt DateTime?     @db.Timestamptz(3)
+  remindedEventAt DateTime?     @db.Timestamptz(3)
+  eraseAfter      DateTime      @db.Timestamptz(3)
+  erasedAt        DateTime?     @db.Timestamptz(3)
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@index([status, startsAt])
+  @@index([boothId])
+}
+
+model Setting {
+  id           Int     @id @default(1)
+  supportEmail String? // shown to a guest who asked for help at a booth, and to people booking
+  bookingsOpen Boolean @default(false) // the public request form at /book
+  businessName String? // who the privacy notice on it speaks for
+}
+
+// Uptime of a self-service location, one row per day on the venue's clock: seconds its booths should have been
+// connected (within its hours), and were. Two booths for an hour is 7200.
+model LocationDay {
+  eventId     String @db.Uuid
+  event       Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  day         String // "2026-12-30"
+  openSeconds Int
+  upSeconds   Int
+
+  @@id([eventId, day])
+}
+
+// A venue's month, written once when it's over and never changed. Whatever happens to it later
+// (a refund, a sale from a booth that was offline) is in the next statement.
+model Statement {
+  id              String   @id @default(uuid()) @db.Uuid
+  eventId         String   @db.Uuid
+  event           Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  month           String // "2026-11", on the venue's clock
+  // as they were when the month closed
+  location        String
+  partnerName     String?
+  sharePercent    Int
+  currency        String
+  sessions        Int
+  refunded        Int // how many of them were refunded
+  extraPrints     Int      @default(0) // sold, less refunded
+  grossCentavos   Int
+  refundsCentavos Int
+  shareCentavos   Int
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([eventId, month])
 }

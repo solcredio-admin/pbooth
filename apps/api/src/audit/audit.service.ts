@@ -20,11 +20,11 @@ const YEAR = 365 * 86_400_000;
 export const AUDIT_KINDS = {
   events: ["event.", "photos.", "gallery."], booths: ["booth.", "device.", "kiosk."], stations: ["station.", "print."],
   users: ["user.", "admin.", "auth.password"], money: ["payment.", "refund.", "voucher."], signins: ["auth.login", "auth.logout"],
-  system: ["backup.", "alerts."],
+  system: ["backup.", "alerts.", "settings."], bookings: ["booking."],
 } as const;
 export type AuditKind = keyof typeof AUDIT_KINDS;
 // Never stored as values, only as "changed".
-const SECRET = /password|pin|token|secret|hash|code|logo|png/i;
+const SECRET = /password|pin|token|secret|hash|code|logo|png|contact|organizer/i; // a client's details too: erasing them must be enough
 
 /** Old -> new for the fields that really changed (nested objects such as an event's config included). */
 export function changes(before: Record<string, unknown>, after: Record<string, unknown>, prefix = ""): Record<string, [unknown, unknown]> {

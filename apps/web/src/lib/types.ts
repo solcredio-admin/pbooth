@@ -11,11 +11,14 @@ export interface EventConfig {
   galleryEnabled: boolean; galleryRetentionDays: number; saveOriginals: boolean; boomerang: boolean;
 }
 
+/** What a self-service event sells; Standard takes its price and prints from the event. */
+export interface PackageDto { id: string; name: string; priceCentavos: number; prints: number; digital: boolean; layouts: ("landscape" | "grid")[]; standard: boolean; active: boolean }
 export interface EventDto {
   id: string; name: string; organizerName: string | null; contactPhone: string | null; contactEmail: string | null; venueName: string | null; venueAddress: string | null;
   status: EventStatus; timeZone: string; startsAt: string; endsAt: string;
-  kind: "MANAGED" | "SELF_SERVICE"; priceCentavos: number; currency: string; freeSessions: boolean; acceptVouchers: boolean; acceptQr: boolean; alertFrom: string | null; alertTo: string | null;
-  partnerName: string | null; partnerSharePercent: number | null; cashiers: { id: string; username: string }[]; kioskAdmins: { id: string; username: string }[];
+  kind: "MANAGED" | "SELF_SERVICE"; priceCentavos: number; extraPrintCentavos: number | null; currency: string; freeSessions: boolean; acceptVouchers: boolean; acceptQr: boolean; alertFrom: string | null; alertTo: string | null;
+  partnerName: string | null; partnerSharePercent: number | null; cashiers: { id: string; username: string }[]; kioskAdmins: { id: string; username: string }[]; partners: { id: string; username: string }[];
+  packages: PackageDto[];
   local: { date: string; startTime: string; endTime: string };
   activatedAt: string | null; completedAt: string | null; createdAt: string; updatedAt: string;
   config: EventConfig | null; actions: Transition[];
@@ -33,6 +36,7 @@ export interface PrinterConfig { enabled: boolean; printerName: string | null; p
 
 export interface StationDto {
   id: string; name: string; code: string; enabled: boolean; printerName: string | null; paperSize: PrinterConfig["paperSize"]; orientation: PrinterConfig["orientation"];
+  sheetsLeft: number | null; sheetsPerPack: number | null; paperLow: boolean; // null = not counted
   online: boolean; ready: boolean; busy: boolean; lastPollAt: string | null; lastError: string | null;
   computer: null | { hostname: string | null; os: string | null; agentVersion: string | null; simulated: boolean; enrolledAt: string | null; remote: boolean };
   lastCommand: CommandDto | null;
@@ -40,7 +44,7 @@ export interface StationDto {
 }
 export interface PrintJobDto {
   id: string; status: "WAITING" | "CLAIMED" | "PRINTING" | "DONE" | "FAILED" | "EXPIRED"; copies: number; error: string | null; createdAt: string; doneAt: string | null;
-  stationId: string | null; targetStationId: string | null; booth: { name: string } | null; event: { name: string; timeZone: string }; station: { name: string } | null;
+  stationId: string | null; targetStationId: string | null; booth: { name: string } | null; event: { name: string; timeZone: string } | null; station: { name: string } | null;
 }
 
 export interface SessionStats { sessions: number; completed: number; photos: number }

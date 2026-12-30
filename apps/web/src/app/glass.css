@@ -119,10 +119,10 @@ a { color: inherit; }
 .answer .taken { color: var(--warn); }
 
 /* ---------- machines: glass sheets holding a dark slab ---------- */
-main { display: grid; gap: 40px; padding: 0 16px 140px; max-width: 1240px; margin: 0 auto; }
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 40px; padding: 0 16px 140px; max-width: 1240px; margin: 0 auto; }
 .empty { text-align: center; padding: 40px 0; }
 .host {
-  display: grid; gap: 18px; padding: 26px 18px 18px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 26px 18px 18px;
   background: var(--glass); border: 1px solid var(--line); border-radius: 26px;
 }
 .host-head { text-align: center; display: grid; gap: 6px; padding: 0 16px; }

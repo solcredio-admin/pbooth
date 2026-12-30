@@ -151,6 +151,7 @@ fieldset[disabled] { opacity: .6; }
 }
 
 main.narrow { max-width: 900px; }
+main.status-page { max-width: 560px; gap: 18px; text-align: center; }
 
 @media (max-width: 640px) {
   .bar { padding: 9px 14px; }
@@ -397,7 +398,7 @@ main.detail.single { grid-template-columns: minmax(0, 1fr); } /* same 1240px wid
 .actions-cell { text-align: right; white-space: nowrap; }
 .row-actions { display: inline-flex; gap: 8px; justify-content: flex-end; align-items: center; }
 /* small buttons in rows (styles with the buttons above): uppercase, tighter */
-.row-btn, .pill-toggle { padding: 5px 14px; text-transform: uppercase; transition: background-color .15s ease, border-color .15s ease; }
+.row-btn, .pill-toggle { padding: 5px 14px; text-transform: uppercase; text-decoration: none; transition: background-color .15s ease, border-color .15s ease; }
 .pill-toggle:disabled { cursor: default; opacity: .7; }
 .role-help { font-size: 12px; color: var(--muted); }
 fieldset.bare { border: 0; margin: 0; padding: 0; min-width: 0; display: contents; }
@@ -501,7 +502,7 @@ main.detail.single .tabs { margin-inline: auto; } /* centred like the page title
 .new-codes { border-color: color-mix(in srgb, var(--key-edge) 55%, transparent); }
 
 /* sales, refunds, alerts */
-.sales-tabs a { display: inline-flex; align-items: center; padding: 9px 16px; border-radius: 999px; color: var(--ink); text-decoration: none; font: 500 12px/1 var(--mono); }
+.sales-tabs a { display: inline-flex; white-space: nowrap; align-items: center; padding: 9px 16px; border-radius: 999px; color: var(--ink); text-decoration: none; font: 500 12px/1 var(--mono); }
 .sales-tabs a[aria-current="page"] { background: var(--ink); color: var(--bg); }
 .sales-tabs { justify-self: center; width: fit-content; margin: 0 auto 18px; }
 .totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 14px; margin: 4px 0 18px; }
@@ -567,3 +568,13 @@ html { scrollbar-color: color-mix(in srgb, var(--ink) 28%, transparent) transpar
 
 /* remote control: the booth and station side cards */
 .remote-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.packages { display: grid; gap: 22px; }
+.packages fieldset { border: 0; border-bottom: 1px solid var(--line); margin: 0; padding: 0 0 18px; min-width: 0; }
+
+/* bookings */
+.bookings li > .form { flex-basis: 100%; gap: 20px; padding-top: 8px; }
+.bookings li > .cap { flex-basis: 100%; margin: 0; }
+.booking-note { margin: 10px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 13px/1.6 var(--mono); }
+.field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.privacy { max-width: 70ch; font: 400 13px/1.6 var(--mono); }
+.trap { position: absolute; left: -9999px; }

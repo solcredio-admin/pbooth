@@ -17,7 +17,7 @@ const TAB_OF: Record<string, Tab> = {
   welcomeTitle: "guest", welcomeMessage: "guest", primaryColor: "guest", accentColor: "guest", countdownSeconds: "guest", shotsPerSession: "guest", captureIntervalSeconds: "guest", previewSeconds: "guest",
   layout: "design", pattern: "design", frameStyle: "design", photoStyle: "design", fontStyle: "design", footerText: "design", showDate: "design", logo: "design", logoPosition: "design", logoSize: "design",
   printEnabled: "prints", printCopies: "prints", galleryEnabled: "prints", galleryRetentionDays: "prints", saveOriginals: "prints", boomerang: "prints",
-  kind: "event", priceCentavos: "selfservice", freeSessions: "selfservice", acceptVouchers: "selfservice", acceptQr: "selfservice", alertFrom: "selfservice", alertTo: "selfservice", partnerName: "selfservice", partnerSharePercent: "selfservice",
+  kind: "event", priceCentavos: "selfservice", extraPrintCentavos: "selfservice", freeSessions: "selfservice", acceptVouchers: "selfservice", acceptQr: "selfservice", alertFrom: "selfservice", alertTo: "selfservice", partnerName: "selfservice", partnerSharePercent: "selfservice",
 };
 
 const DEFAULTS: EventConfig = {
@@ -116,7 +116,7 @@ export function EventForm({ event, canEdit = true, lockMoney = false }: { event?
       ...(lockMoney ? {} : {
         kind: str("kind") || "MANAGED",
         ...(str("kind") === "SELF_SERVICE" ? {
-          priceCentavos: Math.round(Number(f.get("price")) * 100), freeSessions: f.get("freeSessions") === "on",
+          priceCentavos: Math.round(Number(f.get("price")) * 100), extraPrintCentavos: str("extraPrint") ? Math.round(num("extraPrint") * 100) : null, freeSessions: f.get("freeSessions") === "on",
           acceptVouchers: f.get("acceptVouchers") === "on", acceptQr: f.get("acceptQr") === "on",
           alertFrom: str("alertFrom") || null, alertTo: str("alertTo") || null,
           partnerName: str("partnerName"), partnerSharePercent: str("partnerSharePercent") === "" ? null : num("partnerSharePercent"),
@@ -273,8 +273,11 @@ export function EventForm({ event, canEdit = true, lockMoney = false }: { event?
 
         </div>
         <div className="fields" hidden={tab !== "selfservice" || kind !== "SELF_SERVICE"}>
-          <Field name="price" label="Price per session (₱)" error={errors.priceCentavos} hint="A paid session includes the prints">
+          <Field name="price" label="Price per session (₱)" error={errors.priceCentavos} hint="Of the Standard package. More packages: the Packages tab">
             <input {...attrs("price")} type="number" min={0} step={1} defaultValue={(event?.priceCentavos ?? 15000) / 100} disabled={lockMoney} />
+          </Field>
+          <Field name="extraPrint" label="Price per extra print (₱)" error={errors.extraPrintCentavos} hint="Offered after the photos, by scan to pay only. Leave empty to not offer it">
+            <input {...attrs("extraPrint")} type="number" min={1} step={1} defaultValue={event?.extraPrintCentavos ? event.extraPrintCentavos / 100 : ""} placeholder="50" disabled={lockMoney} />
           </Field>
           <label className="check"><input type="checkbox" name="freeSessions" defaultChecked={event?.freeSessions ?? false} disabled={lockMoney} />
             <span>Free sessions: no payment, no prints, QR gallery only</span></label>

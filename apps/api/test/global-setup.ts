@@ -14,6 +14,8 @@ let mock: Server | undefined;
 // A fake PayMongo: payment intents with a QR Ph method attached, plus a test-only "pay" switch.
 function fakePaymongo() {
   const intents = new Map<string, { amount: number; currency: string; status: string }>();
+  const links = new Map<string, { amount: number; status: string; paid: number }>();
+  const emails: { key: string; from: string; to: string; subject: string; text: string }[] = [];
   let n = 0, methods = 0;
   const refunds = new Map<string, { status: string; key: string; amount: number; payment: string }>();
   const telegram: { chat: string; text: string }[] = [];
@@ -29,8 +31,21 @@ function fakePaymongo() {
     if (tg?.[1] === "getMe") return send(200, { ok: true, result: { username: "pbooth_test_bot" } });
     if (tg?.[1] === "getUpdates") return send(200, { ok: true, result: [{ message: { chat: { id: 4242, first_name: "Owner", type: "private" } } }, { message: { chat: { id: -100777, title: "Café staff", type: "group" } } }] });
     if (req.url === "/test/telegram") return send(200, telegram);
+    // and a fake Resend
+    if (req.url === "/emails" && req.headers.authorization === "Bearer re_test") {
+      if (String(body.to).startsWith("bounce")) return send(422, { message: "invalid to" });
+      const key = String(req.headers["idempotency-key"]);
+      if (!emails.some((e) => e.key === key)) emails.push({ key, ...body });
+      return send(200, { id: key });
+    }
+    if (req.url === "/test/emails") return send(200, emails);
     if (req.headers.authorization !== `Basic ${Buffer.from("sk_test_mock:").toString("base64")}`) return send(401, { errors: [{ detail: "bad key" }] });
     const u = req.url ?? ""; let m: RegExpMatchArray | null;
+    if (req.method === "POST" && u === "/v1/payment_links") { const id = `link_${links.size + 1}`; links.set(id, { amount: body.amount, status: "active", paid: 0 }); return send(200, { data: { id, url: `https://pm.example/${id}`, status: "active" } }); }
+    if (req.method === "PATCH" && (m = u.match(/^\/v1\/payment_links\/(link_\d+)$/)) && links.has(m[1])) { links.get(m[1])!.status = body.archive ? "archived" : "active"; return send(200, { data: { id: m[1], status: links.get(m[1])!.status } }); }
+    if (req.method === "GET" && (m = u.match(/^\/v1\/payment_links\/(link_\d+)\/payments$/)) && links.has(m[1])) { const l = links.get(m[1])!; return send(200, { data: l.paid ? [{ payment_id: `pay_${m[1]}`, amount: l.paid, currency: "PHP", status: "paid" }] : [] }); }
+    if (req.method === "POST" && (m = u.match(/^\/test\/paylink\/(link_\d+)$/)) && links.has(m[1])) { const l = links.get(m[1])!; l.paid = body.amount ?? l.amount; return send(200, {}); }
+    if (u === "/test/links") return send(200, [...links].map(([id, l]) => ({ id, ...l })));
     if (req.method === "POST" && u === "/v1/payment_intents") { const id = `pi_${++n}`; intents.set(id, { amount: body.data.attributes.amount, currency: body.data.attributes.currency, status: "awaiting_payment_method" }); return send(200, intent(id)); }
     if (req.method === "POST" && u === "/v1/payment_methods") return send(200, { data: { id: `pm_${++methods}`, attributes: { type: body.data.attributes.type } } });
     if (req.method === "POST" && (m = u.match(/^\/v1\/payment_intents\/(pi_\d+)\/attach$/)) && intents.has(m[1])) { intents.get(m[1])!.status = "awaiting_next_action"; return send(200, intent(m[1])); }
@@ -67,7 +82,7 @@ export default async function setup(project: TestProject) {
   mock = fakePaymongo();
   await new Promise<void>((ok) => mock!.listen(PORT + 1, "127.0.0.1", ok));
   const paymongo = `http://127.0.0.1:${PORT + 1}`;
-  const env = { ...process.env, ...s3, PAYMONGO_SECRET_KEY: "sk_test_mock", PAYMONGO_API_BASE: `${paymongo}/v1`, PAYMONGO_QR_SECONDS: "60", TELEGRAM_BOT_TOKEN: `123456:${"x".repeat(35)}`, TELEGRAM_API_BASE: paymongo, ALERT_SWEEP_SECONDS: "1", ALERT_OFFLINE_SECONDS: "4", ALERT_PROBLEM_SECONDS: "0", ALERT_RESOLVE_SECONDS: "0", REFUND_FLAG_MINUTES: "0.1", PRINT_RELEASE_SECONDS: "3", PRINT_WAIT_MINUTES: "0.15", DATABASE_URL: url, APP_ORIGIN: "http://app.test", API_PORT: String(PORT), NODE_ENV: "test", TRUST_PROXY_HOPS: "1", ALLOW_SIMULATED_BOOTHS: "true", BOOTH_OFFLINE_AFTER_SECONDS: "30" };
+  const env = { ...process.env, ...s3, PAYMONGO_SECRET_KEY: "sk_test_mock", PAYMONGO_API_BASE: `${paymongo}/v1`, PAYMONGO_QR_SECONDS: "60", RESEND_API_KEY: "re_test", EMAIL_FROM: "pbooth <bookings@example.test>", RESEND_API_BASE: paymongo, TELEGRAM_BOT_TOKEN: `123456:${"x".repeat(35)}`, TELEGRAM_API_BASE: paymongo, ALERT_SWEEP_SECONDS: "1", ALERT_OFFLINE_SECONDS: "4", ALERT_PROBLEM_SECONDS: "0", ALERT_RESOLVE_SECONDS: "0", REFUND_FLAG_MINUTES: "0.1", PRINT_RELEASE_SECONDS: "3", PRINT_WAIT_MINUTES: "0.15", DATABASE_URL: url, APP_ORIGIN: "http://app.test", API_PORT: String(PORT), NODE_ENV: "test", TRUST_PROXY_HOPS: "1", ALLOW_SIMULATED_BOOTHS: "true", BOOTH_OFFLINE_AFTER_SECONDS: "30" };
 
   const db = new pg.Client({ connectionString: url });
   await db.connect();

@@ -225,44 +225,64 @@ nothing else, so it can move; bad-day readiness closes the phase, once everythin
 
 ## Phase 13: self-service
 
-### 13.1 Support email on the help screen (S)
+### 13.1 Support email on the help screen (S) - built 2026-12-30, not deployed
 
 One address in Settings, shown on "Thanks" with the reference. Nothing is collected; the guest writes first.
-Needs the address.
+Set it in Settings -> Guest help; until then guests see no address.
 
-### 13.2 Public status page (S)
-"Is the booth at Kape Tayo working?" for cafés, without logging in.
+### 13.2 Public status page (S) - built 2026-12-30, not deployed
+"Is the booth at Kape Tayo working?" for cafés, without logging in. One private link per location (`/status/<event id>`,
+on the event page under Booths). Shows each booth's name and state only: no sales, guests or error texts. Outside the
+location's alert hours a switched-off booth reads "Off outside its hours".
 
-### 13.3 Venue statements (S)
+### 13.3 Venue statements (S) - built 2026-12-30, not deployed
 Monthly PDF per location: sessions, gross, refunds, net, share. Made from the same numbers as the CSV. A closed
 month doesn't change: a later refund appears in the next one.
+Sales -> Statements. Written by the server within an hour of the month ending (venue's clock) and stored. Late sales
+from an offline booth and refunds that bounced also go to the next one. The share uses the percent set when the month
+closes, so change a percent just after a month closes, not before. A month with no activity gets no statement.
+No tax line: see question 7.
 
-### 13.4 Paper and ink (M)
+### 13.4 Paper and ink (M) - built 2026-12-30, not deployed
 Counted per **station** (printers don't report it): sheets per pack, refill button with a count, one sheet off per
 finished print. Low and empty alerts. At empty the booth offers only packages without prints, so nobody pays
 for a print that can't come. Includes a "test print" that doesn't count as a sale.
+Until packages (13.8) exist, a paid booth with no paper at any of its stations stops selling. A station's count
+starts when someone enters it; a counted printer on the booth's own computer prints through the line (directly
+only without internet). Direct prints come off once the kiosk reports them.
 
-### 13.5 Locations dashboard (M)
+### 13.5 Locations dashboard (M) - built 2026-12-30, not deployed
 Each location: today, week, failures, uptime, paper, open refunds, side by side. Uptime needs a small history of
 online/offline, recorded from phase 11 on.
+Sales -> Locations, live locations only. Uptime is the share of open time (alert hours) the guest screen was connected,
+over 7 days; paused booths don't count. Phase 11's alerts weren't exact enough for it (a booth silent for a day closes
+its alert), so it's recorded per day from this version on.
 
-### 13.6 Extra prints (M)
+### 13.6 Extra prints (M) - built 2026-12-30, not deployed
 On the done screen: "One more print, P50". Paid by QR only, so it needs the payment QR and the gallery QR on one
 screen without confusion (shown one at a time). Each extra print is its own job with its own id, or the
 never-twice rule would swallow it. Hidden when paper is low.
+Off until an event has a price for it (event -> Self-service). The server puts the print in the line itself, together
+with the payment, so it needs the photo uploaded and a station ready before it can be sold. Paying holds the booth 2
+minutes at most. Found paid too late, it isn't printed but flagged for a refund. Extra prints are money in every report,
+never sessions.
 
-### 13.7 Café partner login (M)
+### 13.7 Café partner login (M) - built 2026-12-30, not deployed
 A read-only role for a café's owner: their location's sales, share, statements and booth status. No guests'
 photos, no other locations, no settings. Cashiers stay as they are.
+The role is "Venue partner": sidebar of the event -> Venue partners links an account to its locations. They get Sales ->
+Locations and Statements, for their own locations only.
 
-### 13.8 Packages (L)
+### 13.8 Packages (L) - built 2026-12-30, not deployed
 Per event: name, price, prints (0-5), digital yes/no, layouts allowed, order, on/off.
 - The price is fixed by the server when the payment is made; changing a package never changes a past sale.
 - Every event gets one "Standard" package with today's price, so nothing changes until a second is added.
 - Vouchers are for one package (existing ones: Standard). With one package, the guest sees no extra screen.
 - Reports, CSV and refunds show the package.
+Standard keeps taking its price and prints from the event's settings. At most 4 on sale at once (that's what fits on the
+kiosk). A package with sales or vouchers can only be turned off, and its vouchers still work.
 
-### 13.9 Bookings for managed events (L) - moved last 2026-11-27
+### 13.9 Bookings for managed events (L) - built 2026-12-30, not deployed, off until Settings -> Bookings
 
 Waits for the PayMongo live account (business permits first): the deposit link needs it.
 A public request form -> quote -> deposit by PayMongo link -> the event is created, with a booth reserved and clashes
@@ -275,6 +295,11 @@ would need separate data per company: a rebuild, not a feature), AI backgrounds.
 **Order:** as listed. Paper and ink comes before the locations dashboard, extra prints and packages: they need its
 counts. Extra prints is built so packages can take over its price later. The café login needs the roles (12.3)
 and shows the venue statements (13.3). Before starting: are prices inclusive of any tax the café or you must show?
+Works only once PayMongo is live and `RESEND_API_KEY` + `EMAIL_FROM` are set (without email the admin copies the link).
+An open quote holds its booth. Whether a deposit is paid is read from PayMongo every minute and when the client's page
+opens, so no webhook. A deposit that arrives after the booth is gone still makes the event, without a booth, and is flagged.
+Erased by itself: 30 days after a decline, an ended quote or the asked date; a year after a booked event.
+Not built: refunding a deposit from pbooth (done in PayMongo), and clients changing their own request.
 
 ## Questions
 

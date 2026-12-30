@@ -15,7 +15,7 @@ import { SelfServiceService } from "./selfservice.service.js";
 
 const REASON: Record<RefundReason, string> = { NO_SESSION: "paid but no session started", NO_PRINT: "photos didn't print", OTHER: "something else", SESSION_FAILED: "paid, but the session made no photos" };
 export type RefundAction = "PAYMONGO" | "MANUAL" | "VOUCHER" | "REJECT";
-const include = { payment: { select: { reference: true, method: true, status: true, amountCentavos: true, currency: true, paidAt: true } }, event: { select: { name: true, timeZone: true } } } as const;
+const include = { payment: { select: { reference: true, method: true, status: true, amountCentavos: true, currency: true, paidAt: true, packageName: true, printSessionId: true } }, event: { select: { name: true, timeZone: true } } } as const;
 
 /**
  * Guests asking for help, paid sessions that failed, and what staff did about it. Only the owner moves
@@ -70,7 +70,8 @@ export class RefundsService implements OnModuleInit, OnModuleDestroy {
       if (!p) throw new ApiError(HttpStatus.NOT_FOUND, "UNKNOWN_REFERENCE", "That reference isn't a payment here");
     }
     await this.open(e, boothId, p?.id ?? null, body.reason, ip);
-    return { reference: p?.reference ?? null };
+    const s = await this.db.setting.findUnique({ where: { id: 1 } });
+    return { reference: p?.reference ?? null, supportEmail: s?.supportEmail ?? null };
   }
 
   /** Opens a request, or does nothing if that payment already has one open. Never opens a second one. */
@@ -96,6 +97,10 @@ export class RefundsService implements OnModuleInit, OnModuleDestroy {
       include: { event: { select: { id: true, name: true } } }, take: 50, orderBy: { paidAt: "desc" },
     });
     for (const p of rows) {
+      if (p.printSessionId) { // an extra print: in the line since it was paid, or it never will be
+        if (!(await this.db.printJob.count({ where: { id: p.id } }))) await this.open(p.event, p.boothId, p.id, "NO_PRINT");
+        continue;
+      }
       const s = p.sessionId ? await this.db.session.findUnique({ where: { id: p.sessionId }, select: { status: true, photoCount: true, _count: { select: { photos: true } } } }) : null;
       if (s && (s.status === "COMPLETED" || s.photoCount > 0 || s._count.photos > 0)) continue;
       const k = p.boothId ? await this.db.kiosk.findUnique({ where: { boothId: p.boothId }, select: { lastSeenAt: true } }) : null;
@@ -178,7 +183,7 @@ export class RefundsService implements OnModuleInit, OnModuleDestroy {
         const paid = await tx.payment.updateMany({ where: { id: r.paymentId, status: "PAID" }, data: { status: "REFUNDED" } });
         if (!paid.count) throw new ApiError(HttpStatus.CONFLICT, "NOT_PAID", "That payment isn't paid any more");
       }
-      if (code) await tx.voucher.create({ data: { eventId: r.eventId, kind: "ONE_TIME", complimentary: true, codeHash: hashToken(normalizeEnrollmentCode(code)), hint: code.slice(-4), label: `Replacement${r.payment ? ` for ${r.payment.reference}` : ""}`, createdById: by.id, expiresAt: new Date(Date.now() + 30 * 86_400_000) } });
+      if (code) await tx.voucher.create({ data: { eventId: r.eventId, kind: "ONE_TIME", complimentary: true, packageId: r.payment?.packageId ?? null, codeHash: hashToken(normalizeEnrollmentCode(code)), hint: code.slice(-4), label: `Replacement${r.payment ? ` for ${r.payment.reference}` : ""}`, createdById: by.id, expiresAt: new Date(Date.now() + 30 * 86_400_000) } });
     });
     await record();
     return { status, code }; // the code is shown once

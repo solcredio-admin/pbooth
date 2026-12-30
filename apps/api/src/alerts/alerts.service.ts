@@ -1,6 +1,8 @@
 import { HttpStatus, Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
 import { PrismaService } from "../prisma.service.js";
 import { AuditService } from "../audit/audit.service.js";
+import { outOfPaper } from "../selfservice/paper.js";
+import { paperLow } from "../booths/status.js";
 import { ApiError, notFound } from "../common/errors.js";
 import { CONFIG, type Config } from "../config.js";
 import { utcToWallTime } from "../events/tz.js";
@@ -9,7 +11,7 @@ import { BACKUP_PREFIX } from "../backups/backups.service.js";
 import { TelegramService } from "./telegram.service.js";
 import { withinHours } from "./hours.js";
 
-export const ALERT_KINDS = ["OFFLINE", "KIOSK", "REFUND", "PAYMENTS", "SYSTEM"] as const;
+export const ALERT_KINDS = ["OFFLINE", "KIOSK", "REFUND", "PAYMENTS", "SYSTEM", "BOOKINGS"] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -73,6 +75,7 @@ export class AlertsService implements OnModuleInit, OnModuleDestroy {
       const limit = this.cfg.ALERT_OFFLINE_SECONDS * 1000;
       // silent for a day: the booth is parked (packed away, switched off), not broken; closes without a message
       if (now - seen > DAY) { quiet.add(b.id); continue; }
+      if (await outOfPaper(this.db, b.id, e.id)) problems.set(`paper-booth:${b.id}`, { kind: "KIOSK", text: `🔴 ${name} has stopped selling: not enough paper for its prints.\n${this.cfg.APP_ORIGIN}/stations` });
       if (now - seen > limit) {
         // just after a restart every booth looks silent; give them a chance to check in
         if (now - this.bootedAt > limit) problems.set(`offline:${b.id}`, { kind: "OFFLINE", text: `🔴 ${name} is offline. Last seen ${utcToWallTime(new Date(seen), e.timeZone).time}.` });
@@ -100,16 +103,23 @@ export class AlertsService implements OnModuleInit, OnModuleDestroy {
       const key = `print:${j.boothId}`;
       if (quiet.has(j.boothId!) || problems.has(key)) continue;
       const what = j.status === "WAITING" ? "a print is waiting and no station is ready" : j.status === "FAILED" ? `a print failed at ${j.station?.name ?? "its station"}${j.error ? `: ${j.error}` : ""}` : `a print is stuck at ${j.station?.name ?? "a station"}`;
-      problems.set(key, { kind: "KIOSK", text: `🖨 ${j.booth?.name} (${j.event.name}): ${what}.\n${this.cfg.APP_ORIGIN}/stations` });
+      problems.set(key, { kind: "KIOSK", text: `🖨 ${j.booth?.name} (${j.event?.name}): ${what}.\n${this.cfg.APP_ORIGIN}/stations` });
     }
 
     for (const e of new Map(rows.map((r) => [r.event.id, r.event])).values()) {
       if (quiet.has(e.id) || e.kind !== "SELF_SERVICE") continue; // QR payments are self-service only
       const last = await this.db.payment.findMany({
-        where: { eventId: e.id, method: "QR", status: { not: "PENDING" }, createdAt: { gt: new Date(now - HOUR) } }, orderBy: { createdAt: "desc" }, take: 3, select: { status: true },
+        where: { eventId: e.id, method: "QR", printSessionId: null /* turning down an extra print is normal */, status: { not: "PENDING" }, createdAt: { gt: new Date(now - HOUR) } }, orderBy: { createdAt: "desc" }, take: 3, select: { status: true },
       });
       if (last.length === 3 && last.every((p) => p.status === "FAILED" || p.status === "EXPIRED"))
         problems.set(`payments:${e.id}`, { kind: "PAYMENTS", text: `🟡 ${e.name}: the last 3 QR payments weren't completed. Check that Scan to pay works.` });
+    }
+
+    // The paper count, whatever the hour: it only moves when something prints.
+    for (const s of await this.db.station.findMany({ where: { sheetsLeft: { not: null } }, select: { id: true, name: true, sheetsLeft: true, sheetsPerPack: true } })) {
+      const link = `\n${this.cfg.APP_ORIGIN}/stations/${s.id}`;
+      if (paperLow(s)) problems.set(`paper-low:${s.id}`, { kind: "KIOSK", text: `📄 ${s.name} is low on paper: ${s.sheetsLeft} sheet${s.sheetsLeft === 1 ? "" : "s"} left.${link}` });
+      if (s.sheetsLeft === 0) problems.set(`paper-empty:${s.id}`, { kind: "KIOSK", text: `🔴 ${s.name} is out of paper by its count.${link}` });
     }
 
     for (const [key, p] of await this.systemProblems(now)) problems.set(key, p);

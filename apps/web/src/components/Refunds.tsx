@@ -9,7 +9,7 @@ import { can, useMe } from "@/lib/roles";
 
 export interface RefundRow {
   id: string; reason: "NO_SESSION" | "NO_PRINT" | "OTHER" | "SESSION_FAILED"; status: "OPEN" | "PROCESSING" | "REFUNDED" | "REPLACED" | "REJECTED"; note: string | null; link: string | null; providerRef: string | null; resolvedBy: string | null; createdAt: string; booth: string | null;
-  payment: { reference: string; method: string; status: string; amountCentavos: number; currency: string } | null; event: { name: string; timeZone: string };
+  payment: { reference: string; method: string; status: string; amountCentavos: number; currency: string; packageName: string | null; printSessionId: string | null } | null; event: { name: string; timeZone: string };
 }
 type Action = "PAYMONGO" | "MANUAL" | "VOUCHER" | "REJECT";
 const REASON = { NO_SESSION: "Paid, but no session started", NO_PRINT: "Photos didn't print", OTHER: "Something else", SESSION_FAILED: "Paid, but no photos were made" };
@@ -46,7 +46,7 @@ export function Refunds({ open, done }: { open: RefundRow[]; done: RefundRow[] }
     <div>
       <b>{REASON[r.reason]}</b>
       <div className="sub">{when(r)} · {r.event.name}{r.booth ? ` · ${r.booth}` : ""}</div>
-      <div className="sub">{r.payment ? <>Ref <code>{r.payment.reference}</code> · {peso(r.payment.amountCentavos, r.payment.currency)} by {r.payment.method === "QR" ? "QR" : "voucher"}</> : "No reference given"}</div>
+      <div className="sub">{r.payment ? <>Ref <code>{r.payment.reference}</code> · {peso(r.payment.amountCentavos, r.payment.currency)} by {r.payment.method === "QR" ? "QR" : "voucher"}{r.payment.printSessionId ? " · extra print" : r.payment.packageName ? ` · ${r.payment.packageName}` : ""}</> : "No reference given"}</div>
       {r.note && <div className="sub err">{r.note}</div>}
     </div>
   );

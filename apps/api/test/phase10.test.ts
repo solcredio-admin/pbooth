@@ -46,7 +46,7 @@ describe.skipIf(!url)("phase 10: references, help and refunds, alerts, transacti
     expect(p.reference).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
     expect((await c.K("/kiosk/help")).body.items).toEqual([expect.objectContaining({ id: p.paymentId, amountCentavos: 15000 })]);
     expect((await c.K("/kiosk/help", { method: "POST", body: { reason: "OTHER", reference: "ZZZZ-ZZZZ" } })).body.error.code).toBe("UNKNOWN_REFERENCE");
-    expect((await c.K("/kiosk/help", { method: "POST", body: { reason: "NO_PRINT", reference: p.reference.toLowerCase().replace("-", " ") } })).body).toEqual({ reference: p.reference });
+    expect((await c.K("/kiosk/help", { method: "POST", body: { reason: "NO_PRINT", reference: p.reference.toLowerCase().replace("-", " ") } })).body).toEqual({ reference: p.reference, supportEmail: null });
     await c.K("/kiosk/help", { method: "POST", body: { reason: "OTHER", paymentId: p.paymentId } }); // asking twice is one request
     const [r] = await c.requests();
     expect(await c.requests()).toHaveLength(1);

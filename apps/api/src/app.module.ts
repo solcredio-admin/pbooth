@@ -46,8 +46,17 @@ import { TransactionsController } from "./selfservice/transactions.controller.js
 import { TransactionsService } from "./selfservice/transactions.service.js";
 import { AlertsController } from "./alerts/alerts.controller.js";
 import { AlertsService } from "./alerts/alerts.service.js";
+import { SettingsController } from "./settings/settings.controller.js";
+import { LocationsController } from "./status/locations.controller.js";
+import { LocationsService } from "./status/locations.service.js";
+import { StatusController } from "./status/status.controller.js";
+import { StatementsController } from "./selfservice/statements.controller.js";
+import { StatementsService } from "./selfservice/statements.service.js";
 import { TelegramService } from "./alerts/telegram.service.js";
 import { PaymongoService } from "./selfservice/paymongo.service.js";
+import { BookController, BookingsController } from "./bookings/bookings.controller.js";
+import { BookingsService } from "./bookings/bookings.service.js";
+import { EmailService } from "./bookings/email.service.js";
 import { UsersService } from "./users/users.service.js";
 import { BackupsService } from "./backups/backups.service.js";
 
@@ -57,10 +66,10 @@ export class AppModule {
   static forRoot(cfg: Config): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, AuthController, EventsController, BoothsController, EventBoothsController, DevicesController, KioskController, SessionsController, PhotosController, EventPhotosController, StorageController, GalleriesController, BackupsController, UsersController, SelfServiceController, PaymentsController, RefundsController, TransactionsController, AlertsController, StationsController, BoothStationsController, ReprintController, StationAgentController, EventFramesController, FramesController, AuditController],
+      controllers: [HealthController, AuthController, EventsController, BoothsController, EventBoothsController, DevicesController, KioskController, SessionsController, PhotosController, EventPhotosController, StorageController, GalleriesController, BackupsController, UsersController, SelfServiceController, PaymentsController, RefundsController, TransactionsController, AlertsController, StationsController, BoothStationsController, ReprintController, StationAgentController, EventFramesController, FramesController, AuditController, SettingsController, StatusController, StatementsController, LocationsController, BookController, BookingsController],
       providers: [
         { provide: CONFIG, useValue: cfg },
-        PrismaService, AuditService, AuthService, EventsService, BoothsService, DevicesService, DeviceGuard, RealtimeGateway, KioskService, KioskGuard, SessionsService, StorageService, PhotosService, BoothAuthGuard, GalleriesService, BackupsService, UsersService, SelfServiceService, PaymongoService, RefundsService, TransactionsService, TelegramService, AlertsService, StationsService, StationGuard, FramesService, CommandsService,
+        PrismaService, AuditService, AuthService, EventsService, BoothsService, DevicesService, DeviceGuard, RealtimeGateway, KioskService, KioskGuard, SessionsService, StorageService, PhotosService, BoothAuthGuard, GalleriesService, BackupsService, UsersService, SelfServiceService, PaymongoService, RefundsService, TransactionsService, TelegramService, AlertsService, StationsService, StationGuard, FramesService, CommandsService, StatementsService, LocationsService, BookingsService, EmailService,
         { provide: APP_GUARD, useClass: AuthGuard },
         { provide: APP_FILTER, useClass: ErrorFilter },
       ],

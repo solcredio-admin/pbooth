@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { HttpStatus, Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
 import { PrismaService } from "../prisma.service.js";
+import { inOrder, offered } from "../selfservice/packages.js";
+import { extraPrintPrice } from "../selfservice/paper.js";
 import { AuditService, changes } from "../audit/audit.service.js";
 import { RealtimeGateway } from "../realtime/realtime.gateway.js";
 import { CONFIG, type Config } from "../config.js";
@@ -20,7 +22,7 @@ const boothInclude = {
   // Every event it was ever on, so only what lists show. The live one comes in full, separately (rows).
   events: { select: { event: { select: { id: true, name: true, status: true, startsAt: true, timeZone: true } } }, orderBy: { event: { startsAt: "asc" } } },
 } as const satisfies Prisma.BoothInclude;
-const liveInclude = { config: true, frames: { select: { id: true, layout: true, shots: true } } } as const satisfies Prisma.EventInclude;
+const liveInclude = { config: true, packages: inOrder, frames: { select: { id: true, layout: true, shots: true } } } as const satisfies Prisma.EventInclude;
 export type BoothRow = Prisma.BoothGetPayload<{ include: typeof boothInclude }> & { live: Prisma.EventGetPayload<{ include: typeof liveInclude }> | null };
 
 const ENROLLMENT_MINUTES = 30;
@@ -58,27 +60,31 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
 
   // ---------- what a booth should be running ----------
 
+  /** A linked station on this booth's own computer: the kiosk can print to it without the internet. */
+  stationHere(b: BoothRow) {
+    return b.device ? b.stations.map((x) => x.station).find((s) => s.enabled && s.tokenHash && (s.tokenHash === b.device!.tokenHash || s.identifier === b.device!.identifier)) : undefined;
+  }
+
   /** The config a booth's device must apply. Its version changes whenever anything in it changes. */
   deviceConfig(b: BoothRow) {
     const live = b.live;
     const c = live?.config;
     const stations = b.stations.map((x) => x.station).filter((s) => s.enabled);
-    // A linked station on this booth's own computer: the kiosk can print to it without the internet.
-    const here = b.device ? stations.find((s) => s.tokenHash && (s.tokenHash === b.device!.tokenHash || s.identifier === b.device!.identifier)) : undefined;
+    const here = this.stationHere(b);
     const payload = {
       booth: { id: b.id, name: b.name, code: b.code },
       camera: cameraSchema.parse(b.camera ?? {}),
       printer: here ? { enabled: true, printerName: here.printerName, paperSize: here.paperSize, orientation: here.orientation } : DEFAULT_PRINTER,
       // direct: the booth's only station is this computer's, and no other booth prints there, so nothing is
-      // in line before it. Otherwise prints go through the cloud's line; with no internet, here is the fallback. 
-      printing: { direct: !!here && stations.length === 1 && here._count.booths === 1, stations: stations.length, here: here?.name ?? null },
+      // in line before it, and nobody counts its paper (prints in the line are what's counted). Otherwise prints go through the cloud's line; with no internet, here is the fallback.
+      printing: { direct: !!here && stations.length === 1 && here._count.booths === 1 && (here.sheetsLeft === null || !here.lastPollAt), stations: stations.length, here: here?.name ?? null },
       stationHere: !!b.device && b.stations.some((x) => x.station.tokenHash === b.device!.tokenHash),
       heartbeatIntervalSeconds: this.cfg.HEARTBEAT_INTERVAL_SECONDS,
       staffMenu: !!b.staffPinHash,
       paused: b.paused,
       event: live ? {
         id: live.id, name: live.name, timeZone: live.timeZone, startsAt: live.startsAt.toISOString(), endsAt: live.endsAt.toISOString(),
-        selfService: live.kind === "SELF_SERVICE" ? { priceCentavos: live.priceCentavos, currency: live.currency, freeSessions: live.freeSessions, vouchers: live.acceptVouchers, qr: live.acceptQr && !!this.cfg.PAYMONGO_SECRET_KEY } : null,
+        selfService: live.kind === "SELF_SERVICE" ? { packages: offered(live), extraPrintCentavos: extraPrintPrice(live, !!this.cfg.PAYMONGO_SECRET_KEY), priceCentavos: live.priceCentavos, currency: live.currency, freeSessions: live.freeSessions, vouchers: live.acceptVouchers, qr: live.acceptQr && !!this.cfg.PAYMONGO_SECRET_KEY } : null,
         guest: c ? {
           welcomeTitle: c.welcomeTitle, welcomeMessage: c.welcomeMessage, primaryColor: c.primaryColor, accentColor: c.accentColor,
           countdownSeconds: c.countdownSeconds, shotsPerSession: c.shotsPerSession, captureIntervalSeconds: c.captureIntervalSeconds, previewSeconds: c.previewSeconds,
@@ -302,6 +308,9 @@ export class BoothsService implements OnModuleInit, OnModuleDestroy {
     const booth = await this.row(boothId);
     if (booth.state === "REVOKED") throw new ApiError(HttpStatus.CONFLICT, "BOOTH_REVOKED", "This booth is revoked. Enroll it again first.");
     if (event.status === "ACTIVE") await this.assertFree([boothId], eventId);
+    // promised to someone who can still pay the deposit
+    const held = await this.db.booking.findFirst({ where: { boothId, status: "QUOTED", quoteExpiresAt: { gt: new Date() }, startsAt: { lt: event.endsAt }, endsAt: { gt: event.startsAt } }, select: { eventName: true } });
+    if (held) throw new ApiError(HttpStatus.CONFLICT, "BOOTH_HELD", `Held then for a booking quote (${held.eventName}). Decline it first`);
     await this.db.eventBooth.upsert({ where: { eventId_boothId: { eventId, boothId } }, create: { eventId, boothId }, update: {} });
     await this.audit.record({ actor, action: "event.booth.assign", entityType: "event", entityId: eventId, ip, metadata: { boothId } });
     this.push([boothId]);

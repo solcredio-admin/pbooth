@@ -22,7 +22,7 @@ async function send(item: QueueItem): Promise<Outcome> {
     return transient(r.status) ? { retry: true } : { fatal: r.message };
   }
   if (item.kind === "print") {
-    const r = await kioskFetch("POST", "/kiosk/prints", item.body);
+    const r = await kioskFetch("POST", item.body.direct ? "/kiosk/prints/direct" : "/kiosk/prints", item.body);
     if (r.ok) return { done: true };
     if (r.code === "SESSION_UNKNOWN") return { retry: true, limited: true };
     return transient(r.status) ? { retry: true } : { fatal: r.message }; // the photo went ahead of this: if it isn't there, it never will be
@@ -78,6 +78,11 @@ export async function enqueuePhoto(sessionId: string, blob: Blob, kind: "DESIGN"
 /** Print this session's design at one of the booth's stations, once the photo before it has arrived. */
 export async function enqueuePrint(sessionId: string, photoId: string, strip: boolean) {
   await kioskQueue().add("print", sessionId, { sessionId, photoId, strip }, undefined, `print-${sessionId}`);
+}
+
+/** This session's print went straight to this computer's printer: the server hears it when it can (history, paper count). */
+export async function enqueuePrinted(sessionId: string) {
+  await kioskQueue().add("print", sessionId, { sessionId, direct: true }, undefined, `print-${sessionId}`);
 }
 
 // Offline voucher codes this kiosk has taken (as hashes), kept across reloads so none works twice here.

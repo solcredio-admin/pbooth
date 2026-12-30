@@ -5,6 +5,7 @@ import { BoothsService } from "../booths/booths.service.js";
 import { ApiError } from "../common/errors.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { normalizeEnrollmentCode } from "../booths/codes.js";
+import { outOfPaper, paperForExtras } from "../selfservice/paper.js";
 import { offlineVouchers } from "../selfservice/vouchers.js";
 import type { KioskHeartbeat, Pair } from "./kiosk.schemas.js";
 import { verifyPassword } from "../auth/password.js";
@@ -69,16 +70,26 @@ export class KioskService {
   async config(boothId: string) {
     const b = await this.booths.row(boothId);
     const c = this.booths.deviceConfig(b);
-    const codes = await this.codes(boothId, c.event);
+    const [codes, paper] = await Promise.all([this.codes(boothId, c.event), this.paper(boothId, c.event)]);
     return {
-      ...c, version: c.version + codes.tag, storage: this.storage.enabled, galleryRetentionDays: b.live?.config?.galleryRetentionDays ?? 30,
-      event: c.event && { ...c.event, selfService: c.event.selfService && { ...c.event.selfService, offlineVouchers: codes.items } },
+      ...c, version: c.version + codes.tag + paper.tag, storage: this.storage.enabled, galleryRetentionDays: b.live?.config?.galleryRetentionDays ?? 30,
+      event: c.event && { ...c.event, selfService: c.event.selfService && { ...c.event.selfService, packages: c.event.selfService.packages.map((p) => ({ ...p, outOfPaper: paper.short.includes(p.id) })), offlineVouchers: codes.items, outOfPaper: paper.out, extraPrintCentavos: this.storage.enabled && !paper.low ? c.event.selfService.extraPrintCentavos : null } },
     };
   }
 
   /** Voucher codes this kiosk may take without internet; part of its version, so it fetches new ones by itself. */
   private codes(boothId: string, e: { id: string; selfService?: { freeSessions: boolean; vouchers: boolean } | null } | null) {
     return e?.selfService?.vouchers && !e.selfService.freeSessions ? offlineVouchers(this.db, boothId, e.id) : { items: [], tag: "" };
+  }
+
+  /** Also part of its version: the kiosk stops and starts selling as the paper runs out and comes back. */
+  private async paper(boothId: string, e: { id: string; selfService?: { freeSessions: boolean; extraPrintCentavos: number | null; packages: { id: string; prints: number }[] } | null } | null) {
+    const out = !!e && await outOfPaper(this.db, boothId, e.id);
+    const low = !!e?.selfService?.extraPrintCentavos && !(await paperForExtras(this.db, boothId, e.id)); // no extra prints
+    // one that needs more sheets than are left can't be bought; a smaller or digital one still can
+    const packages = e?.selfService && !e.selfService.freeSessions ? e.selfService.packages : [];
+    const short = (await Promise.all(packages.map(async (p) => ((await outOfPaper(this.db, boothId, e!.id, p.prints)) ? [p.id] : [])))).flat();
+    return { out, low, short, tag: (out ? ".paper" : "") + (low ? ".low" : "") + short.map((id) => `.${id.slice(0, 8)}`).join("") };
   }
 
   async heartbeat(kioskId: string, boothId: string, hb: KioskHeartbeat, userAgent?: string) {
@@ -88,6 +99,6 @@ export class KioskService {
     });
     this.booths.push([boothId]);
     const c = this.booths.deviceConfig(await this.booths.row(boothId));
-    return { configVersion: c.version + (await this.codes(boothId, c.event)).tag };
+    return { configVersion: c.version + (await this.codes(boothId, c.event)).tag + (await this.paper(boothId, c.event)).tag };
   }
 }

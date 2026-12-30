@@ -51,7 +51,7 @@ export function StationsBoard({ stations, open, done }: { stations: StationDto[]
           <section className="host" aria-label="All stations">
             <div className="panel"><div className="table-wrap">
               <table className="table">
-                <thead><tr><th>Station</th><th>Status</th><th className="hide-sm">Booths</th><th className="hide-sm">Last seen</th></tr></thead>
+                <thead><tr><th>Station</th><th>Status</th><th>Paper</th><th className="hide-sm">Booths</th><th className="hide-sm">Last seen</th></tr></thead>
                 <tbody>
                   {stations.map((s) => {
                     const st = stationState(s);
@@ -59,6 +59,7 @@ export function StationsBoard({ stations, open, done }: { stations: StationDto[]
                       <tr key={s.id}>
                         <td><Link className="row-link name" href={`/stations/${s.id}`}>{s.name}</Link><div className="sub">{s.code}{s.computer?.simulated && <span className="sim-badge">Simulated</span>}</div></td>
                         <td><span className={`pill ${st.cls}`}>{st.text}</span>{s.lastError && s.online && <div className="sub err-text">{s.lastError}</div>}</td>
+                        <td>{s.sheetsLeft === null ? "Not counted" : <span className={s.paperLow ? "err-text" : undefined}>{s.sheetsLeft === 0 ? "Empty" : `${s.sheetsLeft} left${s.paperLow ? " · low" : ""}`}</span>}</td>
                         <td className="hide-sm">{s.booths.map((b) => b.name).join(", ") || "None linked"}</td>
                         <td className="hide-sm"><Ago iso={s.lastPollAt} /></td>
                       </tr>

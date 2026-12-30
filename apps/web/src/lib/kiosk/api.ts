@@ -1,5 +1,7 @@
 import type { FontStyle, FrameStyle, Logo, Pattern, PhotoStyle } from "@/lib/template/compose";
 // Kiosk → API. The kiosk's HttpOnly cookie rides along automatically; nothing secret lives here.
+/** What a guest gets for what they paid. */
+export interface Bought { name: string; prints: number; digital: boolean; layouts: string[] }
 export interface KioskConfig {
   version: string;
   storage: boolean; // photos can be saved and shared by QR
@@ -16,7 +18,10 @@ export interface KioskConfig {
     id: string; name: string; timeZone: string; startsAt: string; endsAt: string;
     // self-service locations: a paid session needs a voucher (QR payment comes later); free mode skips it
     selfService?: { priceCentavos: number; currency: string; freeSessions: boolean; vouchers?: boolean; qr?: boolean;
-      offlineVouchers?: { hash: string; expiresAt: string | null }[] } | null; // codes bound to this booth, checkable without internet
+      packages?: (Bought & { id: string; priceCentavos: number; outOfPaper?: boolean })[]; // on sale now, in order
+      offlineVouchers?: { hash: string; expiresAt: string | null; package?: Bought }[];
+      extraPrintCentavos?: number | null; // one more print on the done screen; null = not offered (or paper is low)
+      outOfPaper?: boolean } | null; // codes bound to this booth, checkable without internet
     guest: null | { welcomeTitle: string; welcomeMessage: string; primaryColor: string; accentColor: string; countdownSeconds: number; shotsPerSession: number; captureIntervalSeconds: number; previewSeconds?: number; printEnabled: boolean; printCopies: number; galleryEnabled: boolean; saveOriginals: boolean; boomerang?: boolean;
       template: { layout: "landscape" | "strip" | "grid"; footerText: string; showDate: boolean; logo?: Logo | null; frames?: Record<string, string>; pattern?: Pattern; frameStyle?: FrameStyle; photoStyle?: PhotoStyle; fontStyle?: FontStyle } };
   };

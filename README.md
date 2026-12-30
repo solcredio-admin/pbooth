@@ -235,6 +235,18 @@ hashes and takes them offline too; the sale arrives with the session. Those code
 can be used twice. A booth learns new codes while it's online (within a check-in), and a code voided while it's
 offline still works there until it's back.
 
+**Packages:** an event's **Packages** tab sets what guests can buy: name, price, prints (0-5), digital photos, layouts and
+order. Every event starts with *Standard*, at the event's own price and prints; with one package guests see no extra step.
+Vouchers are for one package. Past sales never change.
+
+### Booking requests
+
+Off until Settings → Bookings (needs a business name and a support email, for the privacy notice). People ask at `/book`; an
+event admin answers under **Bookings** with a price, a deposit and a booth, which is held until the quote ends. The client
+pays the deposit by PayMongo link on their own page, and the event is made. Emails go through [Resend](https://resend.com):
+set `RESEND_API_KEY` and `EMAIL_FROM` (on a domain verified there) in `.env`. Clients' details erase themselves (30 days
+after a request that came to nothing, a year after the event); owners and super admins can export or erase them sooner.
+
 ### Users and roles
 
 `admin:create` makes the first account, an **Owner**. Everyone else is added in Settings → Users
@@ -245,11 +257,12 @@ enable, reset passwords and remove people.
 |---|---|
 | Owner | Everything, including users, roles and database backups |
 | Super admin | Everything except users, roles and database backups (storage, alerts, audit log, refunds) |
-| Event admin | Create, edit and run events; vouchers (no money totals); frames, galleries and exports; book booths; sees booths and stations |
+| Event admin | Create, edit and run events; answer booking requests; vouchers (no money totals); frames, galleries and exports; book booths; sees booths and stations |
 | Hardware admin | Booths and stations; opening kiosks; book booths; sees events |
-| Sales admin | Sees the Sales tab, every event's sales, vouchers and help requests, events, booths and stations; changes nothing |
+| Sales admin | Sees the Sales tab (with the venues' monthly statements), every event's sales, vouchers and help requests, events, booths and stations; changes nothing |
 | Kiosk admin | Opens the kiosks of the events assigned to them (event sidebar → Kiosk admins); sees nothing else |
 | Cashier | The vouchers, sales and help requests of the events assigned to them |
+| Venue partner | Sales, share, statements and booth status of their own locations; no guests, photos, settings or other locations |
 
 The API checks the role on every request; routes are owner and super-admin only unless they say
 otherwise, and users, roles and database backups are the owner's alone. A disabled user, a new role or a reset password

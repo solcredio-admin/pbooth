@@ -5,14 +5,14 @@ import { send } from "@/lib/client-api";
 interface Entry { id: string; at: string; actor: string; actorName: string | null; action: string; entityType: string | null; entityId: string | null; entityName: string | null; ip: string | null; metadata: { changes?: Record<string, [unknown, unknown]> } & Record<string, unknown> | null }
 interface Page { items: Entry[]; total: number; page: number; pageSize: number; accounts: { actor: string; actorName: string | null }[] }
 
-const KINDS = { events: "Events", booths: "Booths", stations: "Stations", users: "Users", money: "Money", signins: "Sign-ins", system: "System" } as const;
+const KINDS = { events: "Events", booths: "Booths", stations: "Stations", users: "Users", money: "Money", signins: "Sign-ins", bookings: "Bookings", system: "System" } as const;
 // "booth.kiosk-code" -> "booth: kiosk code"; the common ones read as sentences
 const VERB: Record<string, string> = {
   create: "created", update: "edited", delete: "deleted", activate: "started", complete: "wrapped up", archive: "archived", schedule: "scheduled",
   login: "signed in", logout: "signed out", "login.failed": "failed to sign in", "password.changed": "changed their password", "password.failed": "entered a wrong password",
   revoke: "revoked", "sign-out": "signed out the computer of", enroll: "connected", "enrollment-code": "made a connection code for", "kiosk-code": "made a kiosk code for",
-  "kiosk-unpair": "unpaired the kiosk of", stations: "changed the stations of", "booth.assign": "booked a booth on", "booth.unassign": "took a booth off", cashiers: "changed the cashiers of", kioskAdmins: "changed the kiosk admins of", "staffPin.set": "set the staff PIN of", "staffPin.remove": "removed the staff PIN of",
-  pause: "paused", resume: "resumed", "command.reload_kiosk": "reloaded the kiosk of", "command.restart_agent": "restarted the agent of", "command.update_agent": "updated the agent of", drill: "tested restoring", "drill.failed": "couldn't restore",
+  "kiosk-unpair": "unpaired the kiosk of", stations: "changed the stations of", "booth.assign": "booked a booth on", "booth.unassign": "took a booth off", cashiers: "changed the cashiers of", partners: "changed the venue partners of", packages: "changed the packages of", kioskAdmins: "changed the kiosk admins of", "staffPin.set": "set the staff PIN of", "staffPin.remove": "removed the staff PIN of",
+  pause: "paused", resume: "resumed", "command.reload_kiosk": "reloaded the kiosk of", "command.restart_agent": "restarted the agent of", "command.update_agent": "updated the agent of", quote: "quoted a", decline: "declined a", handled: "marked as handled a", deposit: "got the deposit for a", expire: "let the quote run out for a", export: "exported the details of a", erase: "erased the details of a", drill: "tested restoring", "drill.failed": "couldn't restore",
   "frame.upload": "uploaded a frame to", "frame.remove": "removed a frame from", retry: "printed again", move: "moved a print", reprint: "reprinted a photo",
 };
 function sentence(e: Entry) {

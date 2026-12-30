@@ -36,6 +36,10 @@ const schema = z.object({
   PAYMONGO_SECRET_KEY: blank(z.string().regex(/^sk_(test|live)_/, "Use your PayMongo secret key (sk_test_… or sk_live_…)")),
   PAYMONGO_API_BASE: z.string().url().default("https://api.paymongo.com/v1"), // overridden only by tests
   // How long a payment QR stays valid at the booth (PayMongo allows 60–9000 s).
+  // Email to people who ask for a booking (resend.com). Unset = no email: the admin copies the links instead.
+  RESEND_API_KEY: blank(z.string().regex(/^re_/, "Use your Resend API key (re_…)")),
+  EMAIL_FROM: blank(z.string().min(3)), // "pbooth <bookings@example.com>", on a domain verified at Resend
+  RESEND_API_BASE: z.string().url().default("https://api.resend.com"), // overridden only by tests
   // Telegram alerts for self-service booths (a bot from @BotFather). Unset = alerts are only listed in the admin.
   TELEGRAM_BOT_TOKEN: blank(z.string().regex(/^\d+:[\w-]{30,}$/, "Use the token @BotFather gave you (123456:ABC…)")),
   TELEGRAM_API_BASE: z.string().url().default("https://api.telegram.org"), // overridden only by tests

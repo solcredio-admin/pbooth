@@ -2,6 +2,7 @@ import { createHash, pbkdf2 } from "node:crypto";
 import { promisify } from "node:util";
 import { normalizeEnrollmentCode } from "../booths/codes.js";
 import type { PrismaService } from "../prisma.service.js";
+import { gets, terms } from "./packages.js";
 
 // Codes made for one booth also work there without internet: the kiosk's config carries these hashes.
 // They're slow and salted on purpose: a kiosk's config must not be enough to find a working code.
@@ -18,8 +19,10 @@ export const offlineHash = async (code: string, boothId: string, eventId: string
 export async function offlineVouchers(db: PrismaService, boothId: string, eventId: string) {
   const list = await db.voucher.findMany({
     where: { boothId, eventId, kind: "ONE_TIME", uses: 0, voidedAt: null, offlineHash: { not: null }, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
-    orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 500, select: { offlineHash: true, expiresAt: true },
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 500, select: { offlineHash: true, expiresAt: true, packageId: true },
   });
-  const items = list.map((v) => ({ hash: v.offlineHash!, expiresAt: v.expiresAt }));
+  const e = list.length ? await db.event.findUniqueOrThrow({ where: { id: eventId }, select: { priceCentavos: true, config: true, packages: true } }) : null;
+  const what = new Map(e?.packages.flatMap((p) => { const g = gets(terms(p, e)); return [[p.id, g] as const, ...(p.standard ? [[null, g] as const] : [])]; }));
+  const items = list.map((v) => ({ hash: v.offlineHash!, expiresAt: v.expiresAt, package: what.get(v.packageId) }));
   return { items, tag: items.length ? `.${createHash("sha256").update(JSON.stringify(items)).digest("hex").slice(0, 8)}` : "" };
 }

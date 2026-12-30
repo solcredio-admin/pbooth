@@ -23,7 +23,7 @@ describe.skipIf(!url)("self-service events: vouchers, payments, cashiers", () =>
     const kiosk = (await call("/kiosk/pair", { method: "POST", ip: IP, body: { boothCode: booth.code, code } })).setCookie!.split(";")[0];
     const K = (path: string, init: Parameters<typeof call>[1] = {}) => call(path, { cookie: kiosk, ip: IP, ...init });
     const cfg = (await K(`/kiosk/config?booth=${booth.code}`)).body;
-    expect(cfg.event.selfService).toEqual({ priceCentavos: 15000, currency: "PHP", freeSessions: false, vouchers: true, qr: true, offlineVouchers: [] });
+    expect(cfg.event.selfService).toEqual({ priceCentavos: 15000, currency: "PHP", freeSessions: false, vouchers: true, qr: true, offlineVouchers: [], outOfPaper: false, extraPrintCentavos: null, packages: [expect.objectContaining({ name: "Standard", priceCentavos: 15000 })] });
 
     const start = (paymentId?: string) => K("/sessions", { method: "POST", body: { id: randomUUID(), galleryToken: randomBytes(32).toString("base64url"), ...(paymentId ? { paymentId } : {}) } });
     expect((await start()).body.error.code).toBe("PAYMENT_REQUIRED"); // no voucher, no session
@@ -237,6 +237,71 @@ describe.skipIf(!url)("self-service events: vouchers, payments, cashiers", () =>
     expect((await K(`/kiosk/config?booth=${booth.code}`)).body.event.selfService).toMatchObject({ vouchers: true, qr: false });
     expect((await K("/kiosk/payments/qr", { method: "POST" })).body.error.code).toBe("QR_OFF");
     expect((await K("/kiosk/redeem", { method: "POST", body: { code: v.codes[0] } })).status).toBe(200);
+  });
+
+  it("packages: the price, prints and digital photos are the package's, and a sale keeps what it was", async () => {
+    const IP = "10.0.30.14", owner = await login(IP), stamp = Date.now();
+    const O = async (path: string, init: Parameters<typeof call>[1] = {}) => call(path, { cookie: owner, ip: IP, ...init });
+    const ev = (await O("/events", { method: "POST", body: { ...newEvent, name: `Packages ${stamp}`, kind: "SELF_SERVICE", priceCentavos: 15000, config: { printEnabled: true, printCopies: 2 } } })).body;
+    const booth = (await O("/booths", { method: "POST", body: { name: `Packages booth ${stamp}` } })).body;
+    await O(`/events/${ev.id}/booths`, { method: "POST", body: { boothId: booth.id } });
+    await O(`/events/${ev.id}/activate`, { method: "POST" });
+    const { code } = (await O(`/booths/${booth.id}/kiosk-code`, { method: "POST" })).body;
+    const kiosk = (await call("/kiosk/pair", { method: "POST", ip: IP, body: { boothCode: booth.code, code } })).setCookie!.split(";")[0];
+    const K = (path: string, init: Parameters<typeof call>[1] = {}) => call(path, { cookie: kiosk, ip: IP, ...init });
+    const onSale = async () => (await K(`/kiosk/config?booth=${booth.code}`)).body.event.selfService.packages;
+    const put = (packages: object[]) => O(`/events/${ev.id}/packages`, { method: "PUT", body: { packages } });
+    const make = async (packageId?: string, boothId?: string) => (await O(`/events/${ev.id}/vouchers`, { method: "POST", body: { kind: "ONE_TIME", count: 1, packageId, boothId } })).body;
+    const start = async (body: object) => { const token = randomBytes(32).toString("base64url"); return { status: (await K("/sessions", { method: "POST", body: { id: randomUUID(), galleryToken: token, eventId: ev.id, ...body } })).status, gallery: (await call(`/galleries/${token}`, { ip: IP })).status }; };
+
+    // every event starts with Standard, which follows the event's own settings
+    const std = ev.packages[0];
+    expect(ev.packages).toMatchObject([{ name: "Standard", standard: true, active: true, priceCentavos: 15000, prints: 2, digital: true, layouts: [] }]);
+    expect(await onSale()).toMatchObject([{ id: std.id, priceCentavos: 15000, prints: 2 }]);
+    const before = (await make()).codes[0]; // from when there was only one
+
+    const S = { id: std.id, name: "Standard", priceCentavos: 100, prints: 0, digital: true, layouts: [], active: true };
+    const big = { name: "Big", priceCentavos: 30000, prints: 4, digital: false, layouts: ["grid"], active: true }, soft = { name: "Digital", priceCentavos: 5000, prints: 0, digital: true, layouts: [], active: true };
+    for (const wrong of [[big], [S, { ...soft, digital: false }], [S, soft, soft], [{ ...S, active: false }], [S, { ...soft, id: randomUUID() }], [S, S]]) expect((await put(wrong)).status).toBe(400);
+    const list = (await put([soft, S, big])).body.packages;
+    expect(list.map((p: { name: string; priceCentavos: number; prints: number }) => [p.name, p.priceCentavos, p.prints])).toEqual([["Digital", 5000, 0], ["Standard", 15000, 2], ["Big", 30000, 4]]); // Standard's price is still the event's
+    expect((await onSale()).map((p: { name: string }) => p.name)).toEqual(["Digital", "Standard", "Big"]);
+    const [digital, , four] = list;
+
+    // the server sets the price
+    expect((await K("/kiosk/payments/qr", { method: "POST", body: { packageId: four.id } })).body).toMatchObject({ amountCentavos: 30000, package: { name: "Big", prints: 4, digital: false, layouts: ["grid"] } });
+    expect((await K("/kiosk/payments/qr", { method: "POST", body: { packageId: randomUUID() } })).body.error.code).toBe("PACKAGE_OFF");
+
+    // a voucher is for one package; an old one is Standard. Big has no digital photos, so no gallery.
+    expect((await K("/kiosk/redeem", { method: "POST", body: { code: before } })).body.package).toMatchObject({ name: "Standard", prints: 2 });
+    const v = await make(four.id);
+    expect(v.package).toEqual({ name: "Big", priceCentavos: 30000, prints: 4 });
+    const paid = (await K("/kiosk/redeem", { method: "POST", body: { code: v.codes[0] } })).body;
+    expect(paid.package).toMatchObject({ name: "Big", prints: 4 });
+    expect(await start({ paymentId: paid.paymentId })).toEqual({ status: 201, gallery: 404 });
+    // taken without internet: the booth knows what the code buys, and so does the sale that arrives later
+    const off = await make(digital.id, booth.id);
+    expect((await K(`/kiosk/config?booth=${booth.code}`)).body.event.selfService.offlineVouchers).toMatchObject([{ package: { name: "Digital", prints: 0 } }]);
+    expect(await start({ voucherCode: off.codes[0] })).toEqual({ status: 201, gallery: 200 });
+
+    // changing, renaming or turning one off never changes what was sold; its vouchers still work
+    const last = await make(four.id);
+    expect((await put([digital, { ...S }])).body.error.code).toBe("PACKAGE_USED");
+    await put([{ ...S }, { ...digital, priceCentavos: 9900 }, { ...four, name: "Huge", priceCentavos: 50000, active: false }]);
+    expect((await onSale()).map((p: { name: string }) => p.name)).toEqual(["Standard", "Digital"]);
+    expect((await K("/kiosk/payments/qr", { method: "POST", body: { packageId: four.id } })).body.error.code).toBe("PACKAGE_OFF");
+    expect((await O(`/events/${ev.id}/vouchers`, { method: "POST", body: { kind: "ONE_TIME", count: 1, packageId: four.id } })).status).toBe(400);
+    expect((await K("/kiosk/redeem", { method: "POST", body: { code: last.codes[0] } })).body.package.prints).toBe(4);
+    const sold = Object.fromEntries((await O(`/events/${ev.id}/revenue`)).body.byPackage.map((p: { name: string; amountCentavos: number }) => [p.name, p.amountCentavos]));
+    expect(sold).toEqual({ Big: 30000, Huge: 50000, Standard: 15000, Digital: 5000 });
+    expect((await O(`/transactions?eventId=${ev.id}`)).body.items.map((x: { package: string }) => x.package).sort()).toEqual(["Big", "Digital", "Huge", "Standard"]);
+
+    // printing off: what promises prints isn't sold
+    await O(`/events/${ev.id}`, { method: "PATCH", body: { config: { printEnabled: false } } });
+    const kept = (await O(`/events/${ev.id}`)).body.packages;
+    expect(kept.map((p: { prints: number }) => p.prints)).toEqual([2, 0, 4]); // the editor saves these back
+    await put([{ ...S }, { ...digital }, { ...four, active: true }]);
+    expect((await onSale()).map((p: { name: string }) => p.name)).toEqual(["Standard", "Digital"]);
   });
 
   it("self-service prints have no strips and no date; a PNG logo reaches the kiosk, anything else is refused", async () => {

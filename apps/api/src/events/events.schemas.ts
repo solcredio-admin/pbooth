@@ -51,6 +51,7 @@ const fields = {
   // self-service (a booth left at a café): price per paid session, free mode, revenue share
   kind: z.enum(["MANAGED", "SELF_SERVICE"]).optional(),
   priceCentavos: z.number().int().min(0).max(10_000_000).optional(),
+  extraPrintCentavos: z.number().int().min(100).max(10_000_000).nullish(),
   freeSessions: z.boolean().optional(),
   acceptVouchers: z.boolean().optional(),
   acceptQr: z.boolean().optional(),

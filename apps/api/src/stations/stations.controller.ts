@@ -7,7 +7,7 @@ import type { Req as Request } from "../common/request.js";
 import { StationGuard, type StationReq } from "./station.guard.js";
 import { commandDoneSchema, CommandsService, stationCommandSchema, type CommandDone } from "../commands/commands.service.js";
 import { StationsService } from "./stations.service.js";
-import { boothStationsSchema, createStationSchema, moveSchema, pollSchema, reportSchema, reprintSchema, updateStationSchema, type Poll, type Report, type UpdateStation } from "./stations.schemas.js";
+import { boothStationsSchema, createStationSchema, moveSchema, pollSchema, refillSchema, reportSchema, reprintSchema, updateStationSchema, type Poll, type Report, type UpdateStation } from "./stations.schemas.js";
 
 const uuid = (what: string) => ({ schema: z.string().uuid(`Not a valid ${what} id`) });
 const actor = (r: Request) => `admin:${r.admin!.id}`;
@@ -44,6 +44,12 @@ export class StationsController {
 
   @Patch(":id")
   update(@Param("id", uuid("station")) id: string, @Body({ schema: updateStationSchema }) body: UpdateStation, @Req() r: Request) { return this.stations.update(id, body, actor(r), r.ip); }
+
+  @Post(":id/refill") @HttpCode(200)
+  refill(@Param("id", uuid("station")) id: string, @Body({ schema: refillSchema }) body: z.infer<typeof refillSchema>, @Req() r: Request) { return this.stations.refill(id, body.sheets, actor(r), r.ip); }
+
+  @Post(":id/test-print") @HttpCode(200)
+  testPrint(@Param("id", uuid("station")) id: string, @Req() r: Request) { return this.stations.testPrint(id, actor(r), r.ip); }
 
   @Post(":id/enrollment-code") @HttpCode(200)
   code(@Param("id", uuid("station")) id: string, @Req() r: Request) { return this.stations.enrollmentCode(id, actor(r), r.ip); }

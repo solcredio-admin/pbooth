@@ -1,5 +1,6 @@
+import pg from "pg";
 import { describe, expect, it } from "vitest";
-import { call, login, newEvent } from "./helpers.js";
+import { base, call, login, newEvent } from "./helpers.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const PW = "a-long-test-password";
@@ -21,7 +22,7 @@ describe.skipIf(!url)("users and roles", () => {
       const ip = `10.0.20.${n++}`, cookie = (await signIn(u.username, ip))!;
       return Object.assign((path: string, init: Parameters<typeof call>[1] = {}) => call(path, { cookie, ip, ...init }), { id: u.id as string, ip, cookie });
     };
-    const [SA, EV, HW, SL, KI, CA] = [await as("SUPER_ADMIN"), await as("EVENTS"), await as("BOOTHS"), await as("SALES"), await as("KIOSK"), await as("CASHIER")];
+    const [SA, EV, HW, SL, KI, CA, PA] = [await as("SUPER_ADMIN"), await as("EVENTS"), await as("BOOTHS"), await as("SALES"), await as("KIOSK"), await as("CASHIER"), await as("PARTNER")];
     const ev = (await O("/events", { method: "POST", body: { ...newEvent, name: `Roles ${stamp}`, kind: "SELF_SERVICE" } })).body;
     const other = (await O("/events", { method: "POST", body: { ...newEvent, name: `Other ${stamp}` } })).body;
     const booth = (await O("/booths", { method: "POST", body: { name: `Roles booth ${stamp}` } })).body;
@@ -36,10 +37,10 @@ describe.skipIf(!url)("users and roles", () => {
     expect(await st(SA, "/users", { method: "POST", body: { username: `x-${stamp}`, password: PW, role: "EVENTS" } })).toBe(403);
     expect(await st(SA, `/users/${EV.id}`, { method: "PATCH", body: { role: "SALES" } })).toBe(403);
     expect(await st(SA, "/backups")).toBe(403);
-    for (const f of [EV, HW, SL, KI, CA]) { expect(await st(f, "/users")).toBe(403); expect(await st(f, "/backups")).toBe(403); }
-    for (const path of ["/alerts", "/storage/status", "/audit"]) {
+    for (const f of [EV, HW, SL, KI, CA, PA]) { expect(await st(f, "/users")).toBe(403); expect(await st(f, "/backups")).toBe(403); }
+    for (const path of ["/alerts", "/storage/status", "/audit", "/settings"]) {
       expect(ok(await st(SA, path)), path).toBe(true);
-      for (const f of [EV, HW, SL, KI, CA]) expect(await st(f, path), path).toBe(403);
+      for (const f of [EV, HW, SL, KI, CA, PA]) expect(await st(f, path), path).toBe(403);
     }
 
     // events: owner, super and event admins manage; hardware and sales admins see
@@ -48,6 +49,11 @@ describe.skipIf(!url)("users and roles", () => {
     for (const f of [HW, SL, CA]) expect(await st(f, `/events/${ev.id}`, { method: "PATCH", body: { venueName: "x" } })).toBe(403);
     for (const f of [HW, SL]) expect(ok(await st(f, `/events/${ev.id}`))).toBe(true);
     expect(await st(HW, "/events", { method: "POST", body: { ...newEvent, name: "nope" } })).toBe(403);
+
+    // bookings: event admins (and owner, super); erasing and exporting someone's details: owner and super admin
+    for (const f of [SA, EV]) expect(ok(await st(f, "/bookings"))).toBe(true);
+    for (const f of [HW, SL, KI, CA, PA]) expect(await st(f, "/bookings")).toBe(403);
+    for (const f of [EV, HW]) { expect(await st(f, `/bookings/${ev.id}/export`)).toBe(403); expect(await st(f, `/bookings/${ev.id}/erase`, { method: "POST" })).toBe(403); }
 
     // booths and stations: hardware admins manage; event and sales admins see
     expect(ok(await st(HW, `/booths/${booth.id}`, { method: "PATCH", body: { notes: "by the stage" } }))).toBe(true);
@@ -61,6 +67,8 @@ describe.skipIf(!url)("users and roles", () => {
 
     // sales: owner, super and sales admins; event admins keep vouchers, not money
     for (const f of [SA, SL]) { expect(ok(await st(f, "/transactions"))).toBe(true); expect(ok(await st(f, `/events/${ev.id}/revenue`))).toBe(true); expect(ok(await st(f, "/refunds"))).toBe(true); }
+    for (const f of [SA, SL]) for (const path of ["/statements", "/locations"]) expect(ok(await st(f, path))).toBe(true);
+    for (const f of [EV, HW, KI, CA]) for (const path of ["/statements", "/locations"]) expect(await st(f, path)).toBe(403);
     for (const f of [EV, HW, KI]) { expect(await st(f, "/transactions")).toBe(403); expect(await st(f, "/refunds")).toBe(403); }
     expect(await st(EV, `/events/${ev.id}/revenue`)).toBe(403);
     expect(ok(await st(EV, `/events/${ev.id}/vouchers`, { method: "POST", body: { kind: "ONE_TIME", count: 1 } }))).toBe(true);
@@ -92,6 +100,35 @@ describe.skipIf(!url)("users and roles", () => {
     expect(await st(CA, `/events/${other.id}`)).toBe(404);
     expect(await st(CA, "/booths")).toBe(403);
     expect(await st(CA, `/events/${ev.id}/activate`, { method: "POST" })).toBe(403);
+
+    // venue partners: their own locations' numbers, and nothing that isn't a number
+    const cafe = async (name: string) => {
+      const e = (await O("/events", { method: "POST", body: { ...newEvent, name: `${name} ${stamp}`, kind: "SELF_SERVICE", priceCentavos: 10000, partnerSharePercent: 20 } })).body, b = (await O("/booths", { method: "POST", body: { name: `${name} booth ${stamp}` } })).body;
+      await O(`/events/${e.id}/booths`, { method: "POST", body: { boothId: b.id } });
+      await O(`/events/${e.id}/activate`, { method: "POST" });
+      const db = new pg.Client({ connectionString: url });
+      await db.connect();
+      await db.query(`INSERT INTO "Payment" (id, "eventId", reference, method, status, "amountCentavos", "paidAt") VALUES (gen_random_uuid(), $1, $2, 'QR', 'PAID', 10000, now()), (gen_random_uuid(), $1, $3, 'QR', 'PAID', 10000, now() - interval '40 days')`, [e.id, `${e.id}-1`, `${e.id}-2`]);
+      await db.end();
+      return e.id as string;
+    };
+    const [mine, theirs] = [await cafe("Mine"), await cafe("Theirs")];
+    expect((await PA("/locations/mine")).body.items).toEqual([]);
+    expect((await PA("/statements")).body.items).toEqual([]);
+    expect(await st(EV, `/events/${mine}/partners`, { method: "PUT", body: { adminIds: [PA.id] } })).toBe(403);
+    expect((await SA(`/events/${mine}/partners`, { method: "PUT", body: { adminIds: [PA.id, EV.id] } })).body.partners).toEqual([{ id: PA.id, username: `partner-${stamp}` }]);
+    const seen = (await PA("/locations/mine")).body.items;
+    expect(seen).toHaveLength(1);
+    expect(Object.keys(seen[0]).sort()).toEqual(["booths", "currency", "id", "name", "sharePercent", "today", "week"]);
+    expect(seen[0]).toMatchObject({ id: mine, sharePercent: 20, today: { sessions: 1, netCentavos: 10000, shareCentavos: 2000 } });
+    const all = (await O("/statements")).body.items as { id: string; eventId: string }[];
+    const own = (await PA("/statements")).body.items as { id: string; eventId: string }[];
+    expect(new Set(own.map((x) => x.eventId))).toEqual(new Set([mine]));
+    expect((await fetch(`${base}/statements/${own[0].id}/pdf`, { headers: { cookie: PA.cookie, "x-forwarded-for": PA.ip } })).status).toBe(200);
+    expect(await st(PA, `/statements/${all.find((x) => x.eventId === theirs)!.id}/pdf`)).toBe(404);
+    for (const path of ["/locations", "/events", `/events/${mine}`, `/events/${mine}/revenue`, `/events/${mine}/vouchers`, `/events/${mine}/booths`, "/booths", "/stations", "/transactions", "/transactions/export.csv", "/refunds"]) expect(await st(PA, path), path).toBe(403);
+    expect(await st(SL, "/locations/mine")).toBe(403);
+    expect(ok(await st(PA, "/auth/me"))).toBe(true);
   }, 60_000);
 
   it("disabling or changing a user takes effect at once, and you can't lock yourself out", async () => {

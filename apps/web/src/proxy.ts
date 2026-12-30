@@ -2,8 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 
 // Runs before every page: sets a per-request CSP nonce, and sends signed-out visitors to /login.
 // (The cookie is only checked for presence here; the admin layout verifies it with the API.)
-// Kiosks use their own paired cookie; galleries are opened by guests with a private link.
-const isPublic = (path: string) => path === "/login" || path.startsWith("/kiosk/") || path.startsWith("/g/");
+// Kiosks use their own paired cookie; galleries, bookings and a location's status page are opened with a private link.
+const isPublic = (path: string) => path === "/login" || path.startsWith("/kiosk/") || path.startsWith("/g/") || path.startsWith("/status/") || path === "/book" || path.startsWith("/book/");
 // The photo bucket (R2): kiosks upload to it and pages show images from it via signed links.
 const STORAGE = (() => { try { return process.env.S3_ENDPOINT ? new URL(process.env.S3_ENDPOINT).origin : ""; } catch { return ""; } })();
 // Paper Shaders' style slot is pre-created empty; this is the hash of the empty string.

@@ -14,7 +14,7 @@ export class PaymongoService {
 
   get enabled() { return !!this.cfg.PAYMONGO_SECRET_KEY; }
 
-  private async call<T>(method: "GET" | "POST", path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
+  private async call<T>(method: "GET" | "POST" | "PATCH", path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
     if (!this.cfg.PAYMONGO_SECRET_KEY) throw new ApiError(HttpStatus.SERVICE_UNAVAILABLE, "QR_NOT_CONFIGURED", "QR payment isn't set up on the server");
     const res = await fetch(`${this.cfg.PAYMONGO_API_BASE}${path}`, {
       method,
@@ -80,6 +80,22 @@ export class PaymongoService {
     return this.readRefund(await this.call<RefundReply>("GET", `/refunds/${encodeURIComponent(refundId)}`));
   }
 
+  /** A payment link (a page of PayMongo's own) for exactly this amount, payable once. */
+  async createLink(amountCentavos: number, description: string) {
+    const { data } = await this.call<PaymentLink>("POST", "/payment_links", { amount: amountCentavos, currency: "PHP", description });
+    if (!data.url?.startsWith("https://")) throw new ApiError(HttpStatus.BAD_GATEWAY, "PAYMENT_PROVIDER_ERROR", "PayMongo didn't return a link");
+    return { id: data.id, url: data.url };
+  }
+
+  /** Closes a link: nobody can pay it any more. */
+  async archiveLink(id: string) { await this.call("PATCH", `/payment_links/${encodeURIComponent(id)}`, { archive: true }); }
+
+  /** What was paid through a link, in centavos (0: nothing yet). */
+  async linkPaid(id: string) {
+    const { data } = await this.call<{ data: { amount: number; currency: string; status: string }[] }>("GET", `/payment_links/${encodeURIComponent(id)}/payments`);
+    return data.filter((p) => p.status === "paid" && p.currency === "PHP").reduce((a, p) => a + p.amount, 0);
+  }
+
   private readRefund(r: RefundReply) {
     const link = r.data.attributes.transfer_link;
     // only an https link is ever shown to a guest
@@ -88,3 +104,5 @@ export class PaymongoService {
 }
 
 interface RefundReply { data: { id: string; attributes: { status: string; transfer_link?: string | null } } }
+
+interface PaymentLink { data: { id: string; url: string; status: string } }

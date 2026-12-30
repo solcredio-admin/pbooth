@@ -7,7 +7,7 @@ import type { EventDto, Page } from "@/lib/types";
 
 export const metadata: Metadata = { title: "Sales" };
 
-interface Tx { id: string; at: string; reference: string; event: string; timeZone: string; booth: string | null; method: "QR" | "VOUCHER" | "FREE"; status: string; amountCentavos: number; currency: string; voucherHint: string | null; providerRef: string | null }
+interface Tx { id: string; at: string; reference: string; event: string; timeZone: string; booth: string | null; method: "QR" | "VOUCHER" | "FREE"; status: string; amountCentavos: number; currency: string; voucherHint: string | null; extraPrint: boolean; package: string | null; providerRef: string | null }
 interface TxPage { page: number; pageSize: number; total: number; totals: { sessions: number; grossCentavos: number; refundsCentavos: number; netCentavos: number; partnerShareCentavos: number }; booths: { id: string; name: string }[]; items: Tx[] }
 const METHOD = { QR: "QR", VOUCHER: "Voucher", FREE: "Free" } as const;
 const STATUS = { PAID: "Paid", REFUNDED: "Refunded", EXPIRED: "Not completed", FAILED: "Failed", PENDING: "Waiting" } as const;
@@ -61,7 +61,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
                     {data.items.map((x) => (
                       <tr key={x.id}>
                         <td>{when(x)}</td>
-                        <td><code>{x.reference}</code>{x.voucherHint && <div className="sub">voucher …{x.voucherHint}</div>}</td>
+                        <td><code>{x.reference}</code>{x.voucherHint && <div className="sub">voucher …{x.voucherHint}</div>}{x.extraPrint && <div className="sub">extra print</div>}{x.package && <div className="sub">{x.package}</div>}</td>
                         <td className="hide-sm">{x.event}<div className="sub">{x.booth ?? "—"}</div></td>
                         <td className="hide-sm">{METHOD[x.method]}</td>
                         <td>{peso(x.amountCentavos, x.currency)}</td>

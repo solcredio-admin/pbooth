@@ -144,10 +144,17 @@
 .k-qr.big { flex-direction: column; gap: 10px; padding: 18px 18px 16px; border-radius: 24px; }
 .k-qr.big img { width: min(44vh, 30vw, 440px); height: min(44vh, 30vw, 440px); }
 .k-qr.big :is(.k-qr-title, .k-cap) { text-align: center; }
+/* room for "one more print" under the photo, and for Done under the QR */
+.k-done.more.split .k-design.final { max-height: 64vh; }
+.k-done.more .k-qr.big img { width: min(32vh, 30vw, 440px); height: min(32vh, 30vw, 440px); }
+.k-done.more .k-done-side { gap: 16px; }
 @media (max-aspect-ratio: 1/1) {
   .k-done.split { grid-template-columns: 1fr; gap: 3vh; }
   .k-done.split .k-design.final { max-height: 46vh; }
+  .k-done.more.split .k-design.final { max-height: 22vh; }
   .k-qr.big img { width: min(32vh, 60vw); height: min(32vh, 60vw); }
+  .k-done.more .k-qr.big { flex-direction: row; }
+  .k-done.more .k-qr.big img { width: min(24vh, 40vw); height: min(24vh, 40vw); }
 }
 
 /* The photo just taken, in a tilted instant-print frame floating over the live camera (multi-photo
@@ -234,6 +241,13 @@
 /* Pay screen with the keypad: everything fits on short screens (an 800 px tall touch monitor) */
 .k-pay:has(.k-keypad) { gap: 12px; padding: 20px 26px; max-height: 100vh; max-width: min(860px, 98vw); }
 .k-pay:has(.k-keypad) .k-title { font-size: clamp(44px, 7vh, 72px); }
+.k-pay:has(.k-packages) .k-text { max-width: none; font-size: 17px; }
+/* what's on sale: smaller than the photo choices, the keypad is under it */
+.k-packages { gap: 12px; flex-wrap: nowrap; align-self: stretch; }
+.k-packages .k-choice { flex: 0 1 230px; min-width: 0; min-height: 0; overflow-wrap: anywhere; padding: 8px 12px; gap: 2px; }
+.k-packages .k-choice b { font: 300 clamp(30px, 5vh, 46px)/1 var(--serif); }
+.k-packages .k-choice small { font: 400 13px/1.3 var(--mono); text-transform: none; letter-spacing: 0; opacity: .75; }
+.k-packages .k-choice:disabled { cursor: default; }
 .k-pay:has(.k-keypad) .k-voucher input { min-height: 60px; }
 @media (max-height: 860px) { .k-key { min-height: 50px; } .k-keypad { gap: 6px; } }
 

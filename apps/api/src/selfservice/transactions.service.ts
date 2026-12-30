@@ -49,9 +49,10 @@ export class TransactionsService {
 
   async list(q: TransactionsQuery, scope?: EventScope) {
     const where = await this.where(q, scope);
-    const [rows, total, sums, booths] = await Promise.all([
+    const [rows, total, sessions, sums, booths] = await Promise.all([
       this.rows(where, (q.page - 1) * PAGE, PAGE), this.db.payment.count({ where }),
-      this.db.payment.groupBy({ by: ["eventId", "status"], where, _sum: { amountCentavos: true }, _count: { _all: true } }), this.booths(scope),
+      this.db.payment.count({ where: { AND: [where, { status: "PAID", printSessionId: null }] } }), // extra prints are money, not sessions
+      this.db.payment.groupBy({ by: ["eventId", "status"], where, _sum: { amountCentavos: true } }), this.booths(scope),
     ]);
     const percent = new Map((await this.db.event.findMany({ where: { id: { in: sums.map((s) => s.eventId) } }, select: { id: true, partnerSharePercent: true } })).map((e) => [e.id, e.partnerSharePercent ?? 0]));
     const sum = (f: (s: (typeof sums)[number]) => boolean) => sums.filter(f).reduce((a, s) => a + (s._sum.amountCentavos ?? 0), 0);
@@ -59,13 +60,13 @@ export class TransactionsService {
     return {
       page: q.page, pageSize: PAGE, total,
       totals: {
-        sessions: sums.filter((s) => s.status === "PAID").reduce((a, s) => a + s._count._all, 0), grossCentavos: net + refunds, refundsCentavos: refunds, netCentavos: net,
+        sessions, grossCentavos: net + refunds, refundsCentavos: refunds, netCentavos: net,
         partnerShareCentavos: sums.filter((s) => s.status === "PAID").reduce((a, s) => a + Math.round(((s._sum.amountCentavos ?? 0) * (percent.get(s.eventId) ?? 0)) / 100), 0),
       },
       booths: [...booths].map(([id, name]) => ({ id, name })),
       items: rows.map((p) => ({
         id: p.id, at: soldAt(p), reference: p.reference, event: p.event.name, timeZone: p.event.timeZone, booth: p.boothId ? booths.get(p.boothId) ?? "Deleted booth" : null,
-        method: p.method, status: p.status, amountCentavos: p.amountCentavos, currency: p.currency, voucherHint: p.voucher?.hint ?? null, providerRef: p.providerRef,
+        method: p.method, status: p.status, amountCentavos: p.amountCentavos, currency: p.currency, voucherHint: p.voucher?.hint ?? null, extraPrint: !!p.printSessionId, package: p.packageName, providerRef: p.providerRef,
       })),
     };
   }
@@ -80,16 +81,16 @@ export class TransactionsService {
       for (const p of rows) {
         const k = `${utcToWallTime(soldAt(p), p.event.timeZone).date}|${p.eventId}`;
         const d = days.get(k) ?? { event: p.event.name, sessions: 0, paid: 0, refunds: 0, share: 0 };
-        if (p.status === "PAID") { d.sessions++; d.paid += p.amountCentavos; d.share += (p.amountCentavos * (p.event.partnerSharePercent ?? 0)) / 100; }
+        if (p.status === "PAID") { if (!p.printSessionId) d.sessions++; d.paid += p.amountCentavos; d.share += (p.amountCentavos * (p.event.partnerSharePercent ?? 0)) / 100; }
         if (p.status === "REFUNDED") d.refunds += p.amountCentavos;
         days.set(k, d);
       }
       return csv([["Date", "Location", "Sessions", "Gross", "Refunds", "Net", "Venue share"], ...[...days].sort().map(([k, d]) => [k.split("|")[0], d.event, d.sessions, peso(d.paid + d.refunds), peso(d.refunds), peso(d.paid), peso(Math.round(d.share))])]);
     }
-    return csv([["Date", "Time", "Reference", "Location", "Booth", "Method", "Status", "Amount", "Currency", "Refunded", "Venue share", "Voucher", "PayMongo id", "Session"], ...rows.map((p) => {
+    return csv([["Date", "Time", "Reference", "Location", "Booth", "Method", "Status", "Amount", "Currency", "Refunded", "Venue share", "Voucher", "PayMongo id", "Session", "For", "Package"], ...rows.map((p) => {
       const t = utcToWallTime(soldAt(p), p.event.timeZone);
       return [t.date, t.time, p.reference, p.event.name, p.boothId ? booths.get(p.boothId) ?? "Deleted booth" : "", p.method, p.status, peso(p.amountCentavos), p.currency, p.status === "REFUNDED" ? peso(p.amountCentavos) : 0,
-        p.status === "PAID" ? peso(Math.round((p.amountCentavos * (p.event.partnerSharePercent ?? 0)) / 100)) : 0, p.voucher ? `…${p.voucher.hint}` : "", p.providerRef ?? "", p.sessionId ?? ""];
+        p.status === "PAID" ? peso(Math.round((p.amountCentavos * (p.event.partnerSharePercent ?? 0)) / 100)) : 0, p.voucher ? `…${p.voucher.hint}` : "", p.providerRef ?? "", p.sessionId ?? p.printSessionId ?? "", p.printSessionId ? "Extra print" : "Session", p.packageName ?? ""];
     })]);
   }
 }

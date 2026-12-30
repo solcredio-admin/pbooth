@@ -1,9 +1,11 @@
+import { createHash, randomUUID } from "node:crypto";
+import sharp from "sharp";
 import { HttpStatus, Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
 import { PrismaService } from "../prisma.service.js";
 import { AuditService, changes } from "../audit/audit.service.js";
 import { BoothsService } from "../booths/booths.service.js";
 import { newEnrollmentCode, newStationCode, normalizeEnrollmentCode } from "../booths/codes.js";
-import { commandDto, remoteAgent, STATION_READY_SECONDS, stationOnline } from "../booths/status.js";
+import { commandDto, paperLow, remoteAgent, STATION_READY_SECONDS, stationOnline } from "../booths/status.js";
 import { hashToken } from "../auth/tokens.js";
 import { ApiError, notFound } from "../common/errors.js";
 import { CONFIG, type Config } from "../config.js";
@@ -69,9 +71,9 @@ export class StationsService implements OnModuleInit, OnModuleDestroy {
   private async able(now: number) {
     const rows = await this.db.station.findMany({
       where: { enabled: true, ready: true, lastPollAt: { gt: new Date(now - STATION_READY_SECONDS * 1000) }, jobs: { none: { ...HELD, claimedAt: { lt: new Date(now - STUCK_MS) } } } },
-      select: { id: true, lastClaimAt: true, _count: { select: { jobs: { where: HELD } } } },
+      select: { id: true, lastClaimAt: true, sheetsLeft: true, _count: { select: { jobs: { where: HELD } } } },
     });
-    return new Map(rows.map((r) => [r.id, { free: r._count.jobs === 0, lastClaimAt: r.lastClaimAt?.getTime() ?? 0 }]));
+    return new Map(rows.map((r) => [r.id, { free: r._count.jobs === 0, lastClaimAt: r.lastClaimAt?.getTime() ?? 0, sheets: r.sheetsLeft ?? Infinity }]));
   }
 
   /** Nobody could print it in time: give up, and flag the payment (if there was one) for a refund. */
@@ -83,8 +85,8 @@ export class StationsService implements OnModuleInit, OnModuleDestroy {
       if (j.targetStationId ? able.has(j.targetStationId) : j.booth?.stations.some((s) => able.has(s.stationId))) continue;
       const { count } = await this.db.printJob.updateMany({ where: { id: j.id, status: "WAITING" }, data: { status: "EXPIRED", error: "No station could print it in time" } });
       if (!count) continue; // a station took it just now
-      const p = await this.db.payment.findFirst({ where: { sessionId: j.id, status: "PAID", amountCentavos: { gt: 0 } }, select: { id: true } });
-      if (p) await this.refunds.open(j.event, j.boothId, p.id, "NO_PRINT");
+      const p = await this.db.payment.findFirst({ where: { OR: [{ sessionId: j.id }, { id: j.id }], status: "PAID", amountCentavos: { gt: 0 } }, select: { id: true } });
+      if (p && j.event) await this.refunds.open(j.event, j.boothId, p.id, "NO_PRINT");
     }
   }
 
@@ -93,7 +95,7 @@ export class StationsService implements OnModuleInit, OnModuleDestroy {
   private dto(s: Row, busy: boolean, now = Date.now()) {
     return {
       id: s.id, name: s.name, code: s.code, enabled: s.enabled,
-      printerName: s.printerName, paperSize: s.paperSize, orientation: s.orientation,
+      printerName: s.printerName, paperSize: s.paperSize, orientation: s.orientation, sheetsLeft: s.sheetsLeft, sheetsPerPack: s.sheetsPerPack, paperLow: paperLow(s),
       online: stationOnline(s, now), ready: s.enabled && s.ready && stationOnline(s, now), busy,
       lastPollAt: s.lastPollAt, lastError: s.lastError,
       computer: s.tokenHash ? { hostname: s.hostname, os: s.os, agentVersion: s.agentVersion, simulated: s.simulated, enrolledAt: s.enrolledAt, remote: remoteAgent(s.agentVersion) } : null,
@@ -147,6 +149,41 @@ export class StationsService implements OnModuleInit, OnModuleDestroy {
     await this.audit.record({ actor, action: "station.update", entityType: "station", entityId: id, ip, metadata: { changes: changes(before as unknown as Record<string, unknown>, body) } as Prisma.InputJsonValue });
     this.pushBooths(s);
     return this.toDto(s);
+  }
+
+  /** What's in the printer now, after a new pack or a recount. null stops counting. */
+  async refill(id: string, sheets: number | null, actor: string, ip?: string) {
+    const before = await this.row(id);
+    const s = await this.db.station.update({ where: { id }, data: { sheetsLeft: sheets }, include });
+    await this.audit.record({ actor, action: "station.refill", entityType: "station", entityId: id, ip, metadata: { changes: { sheetsLeft: [before.sheetsLeft, sheets] } } });
+    this.pushBooths(s); // whether they print directly depends on it
+    return this.toDto(s);
+  }
+
+  private useSheets(tx: Prisma.TransactionClient, id: string, n: number) {
+    return tx.$executeRaw`UPDATE "Station" SET "sheetsLeft" = GREATEST("sheetsLeft" - ${n}::int, 0) WHERE "id" = ${id}::uuid AND "sheetsLeft" IS NOT NULL`;
+  }
+
+  /** Colour bars, to see that the printer works: a sheet, but no sale, no event and no guest's photo. */
+  async testPrint(id: string, actor: string, ip?: string) {
+    await this.row(id);
+    if (!this.storage.enabled) throw new ApiError(HttpStatus.CONFLICT, "STORAGE_OFF", "Test prints need photo storage");
+    if (!(await this.online()).items.some((s) => s.id === id)) throw new ApiError(HttpStatus.CONFLICT, "STATION_OFF", "This station is offline or switched off");
+    const j = await this.db.printJob.create({ data: { id: randomUUID(), copies: 1, targetStationId: id, expiresAt: this.deadline() } });
+    await this.audit.record({ actor, action: "print.test", entityType: "station", entityId: id, ip });
+    return { id: j.id };
+  }
+
+  private bars?: Promise<{ key: string; sha256: string }>;
+  private testImage() {
+    return (this.bars ??= (async () => {
+      const colours = ["#00a0e0", "#e0007a", "#ffe000", "#000000", "#e02020", "#20a040", "#2040c0", "#808080"];
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1200"><rect width="1800" height="1200" fill="#fff"/>${colours.map((c, i) => `<rect x="${100 + i * 200}" y="100" width="200" height="1000" fill="${c}"/>`).join("")}</svg>`;
+      const image = await sharp(Buffer.from(svg)).jpeg({ quality: 92 }).toBuffer();
+      const sha256 = createHash("sha256").update(image).digest("hex"), key = `test-print/${sha256}.jpg`;
+      await this.storage.put(key, image, "image/jpeg");
+      return { key, sha256 };
+    })().catch((e) => { this.bars = undefined; throw e; }));
   }
 
   async enrollmentCode(id: string, actor: string, ip?: string) {
@@ -259,17 +296,41 @@ export class StationsService implements OnModuleInit, OnModuleDestroy {
     const existing = await this.db.printJob.findUnique({ where: { id: b.sessionId } });
     if (!existing) {
       const { event } = session;
-      if (!event.config?.printEnabled || (event.kind === "SELF_SERVICE" && event.freeSessions)) throw new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, "PRINTING_OFF", "This event doesn't print");
+      const prints = await this.paidPrints(b.sessionId);
+      if (!event.config?.printEnabled || prints === 0 || (event.kind === "SELF_SERVICE" && event.freeSessions)) throw new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, "PRINTING_OFF", "This event doesn't print");
       const photo = await this.db.photo.findFirst({ where: { id: b.photoId, sessionId: b.sessionId, kind: "DESIGN" }, select: { status: true } });
       if (!photo || photo.status === "PENDING") throw new ApiError(HttpStatus.CONFLICT, "PHOTO_UNKNOWN", "The photo hasn't arrived yet; retry shortly");
       if (photo.status === "FAILED" || photo.status === "DELETED") throw new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, "PHOTO_GONE", "That photo can't be printed");
       if (!(await this.db.boothStation.count({ where: { boothId } }))) throw new ApiError(HttpStatus.UNPROCESSABLE_ENTITY, "NO_STATIONS", "No station is linked to this booth");
       await this.db.printJob.createMany({
-        data: { id: b.sessionId, boothId, eventId: session.eventId, photoId: b.photoId, copies: Math.min(5, Math.max(1, event.config.printCopies)), strip: b.strip, expiresAt: this.deadline() },
+        data: { id: b.sessionId, boothId, eventId: session.eventId, photoId: b.photoId, copies: Math.min(5, Math.max(1, prints ?? event.config.printCopies)), strip: b.strip, expiresAt: this.deadline() },
         skipDuplicates: true,
       });
     }
     return this.status(boothId, b.sessionId);
+  }
+
+  /** The prints this session's package came with (null: no package, so the event's own copies). */
+  private async paidPrints(sessionId: string) {
+    return (await this.db.payment.findUnique({ where: { sessionId }, select: { prints: true } }))?.prints ?? null;
+  }
+
+  /**
+   * The booth printed this itself (no internet, or no line to wait in): on record, and off the paper count, once.
+   * shortcut: counted when the printer's computer took it, not when it came out. A recount puts that right.
+   */
+  async printedDirectly(boothId: string, sessionId: string) {
+    const session = await this.db.session.findUnique({ where: { id: sessionId }, include: { event: { include: { config: true } } } });
+    if (!session) throw new ApiError(HttpStatus.CONFLICT, "SESSION_UNKNOWN", "Session not recorded yet; retry shortly");
+    if (session.boothId !== boothId) throw new ApiError(HttpStatus.FORBIDDEN, "WRONG_BOOTH", "This session belongs to another booth");
+    const here = this.booths.stationHere(await this.booths.row(boothId));
+    if (!here) return { ok: true }; // unlinked meanwhile
+    const copies = (await this.paidPrints(sessionId)) ?? session.event.config?.printCopies ?? 1, now = new Date();
+    await this.db.$transaction(async (tx) => {
+      const { count } = await tx.printJob.createMany({ data: { id: sessionId, boothId, eventId: session.eventId, copies, status: "DONE", stationId: here.id, claimedAt: now, doneAt: now, expiresAt: now }, skipDuplicates: true });
+      if (count) await this.useSheets(tx, here.id, copies);
+    });
+    return { ok: true };
   }
 
   // ---------- reprint from the gallery ----------
@@ -318,10 +379,10 @@ export class StationsService implements OnModuleInit, OnModuleDestroy {
     const mine = () => this.db.printJob.findMany({ where: { stationId: id, status: { in: ["CLAIMED", "PRINTING"] } }, orderBy: { claimedAt: "asc" } });
     let held = await mine();
     if (!held.length && s.enabled && b.ready && this.storage.enabled && await this.claim(id, now)) held = await mine();
-    const photos = new Map((await this.db.photo.findMany({ where: { id: { in: held.map((j) => j.photoId) }, status: { not: "DELETED" } }, select: { id: true, key: true, sha256: true } })).map((p) => [p.id, p]));
+    const photos = new Map((await this.db.photo.findMany({ where: { id: { in: held.flatMap((j) => j.photoId ?? []) }, status: { not: "DELETED" } }, select: { id: true, key: true, sha256: true } })).map((p) => [p.id, p]));
     const jobs = [];
     for (const j of held) {
-      const p = photos.get(j.photoId);
+      const p = j.photoId ? photos.get(j.photoId) : await this.testImage();
       if (p) jobs.push({ id: j.id, attempt: j.attempt, status: j.status, copies: j.copies, strip: j.strip, backup: await this.hasBackup(j, id, now.getTime()), sha256: p.sha256, url: await this.storage.presignGet(p.key) });
       // deleted meanwhile: it must not hold up the line
       else await this.db.printJob.updateMany({ where: { id: j.id, attempt: j.attempt, status: { in: ["CLAIMED", "PRINTING"] } }, data: { status: "FAILED", error: "The photo was deleted" } });
@@ -362,8 +423,12 @@ export class StationsService implements OnModuleInit, OnModuleDestroy {
     return false;
   }
 
-  private belongsToAnother(id: string, mine: number, j: { tried: string[]; booth: { printMode: "FIXED" | "ROTATE"; stations: { stationId: string }[] } | null }, able: Map<string, { free: boolean; lastClaimAt: number }>) {
-    const all = j.booth?.stations.map((x) => x.stationId) ?? [];
+  private belongsToAnother(id: string, mine: number, j: { tried: string[]; copies: number; booth: { printMode: "FIXED" | "ROTATE"; stations: { stationId: string }[] } | null }, able: Map<string, { free: boolean; lastClaimAt: number; sheets: number }>) {
+    const linked = j.booth?.stations.map((x) => x.stationId) ?? [];
+    // Too little paper for all its copies: stations with enough go first. With none, it still tries, since the count can be wrong.
+    const stocked = linked.filter((x) => able.has(x) && able.get(x)!.sheets >= j.copies);
+    if (stocked.length && able.has(id) && !stocked.includes(id)) return true;
+    const all = stocked.length ? linked.filter((x) => x === id || stocked.includes(x)) : linked;
     const fresh = all.filter((x) => !j.tried.includes(x) && able.has(x));
     // It was handed back here: somebody else who can print goes first.
     if (j.tried.includes(id)) { if (fresh.length) return true; return all.slice(0, all.indexOf(id)).some((x) => able.has(x)); }
@@ -376,9 +441,13 @@ export class StationsService implements OnModuleInit, OnModuleDestroy {
       const j = await this.db.printJob.findFirst({ where: { id: jobId, stationId: id, attempt: b.attempt } });
       if (j && j.requeues < MAX_REQUEUES && await this.requeue(j, b.error ?? "Handed back", ["CLAIMED", "PRINTING"])) return { ok: true };
     }
-    const { count } = await this.db.printJob.updateMany({
-      where: { id: jobId, stationId: id, attempt: b.attempt, status: { in: b.status === "PRINTING" ? ["CLAIMED"] : ["CLAIMED", "PRINTING"] } },
-      data: { status: b.status, error: b.error, ...(b.status === "DONE" ? { doneAt: new Date() } : {}) },
+    const count = await this.db.$transaction(async (tx) => {
+      const [j] = await tx.printJob.updateManyAndReturn({
+        where: { id: jobId, stationId: id, attempt: b.attempt, status: { in: b.status === "PRINTING" ? ["CLAIMED"] : ["CLAIMED", "PRINTING"] } },
+        data: { status: b.status, error: b.error, ...(b.status === "DONE" ? { doneAt: new Date() } : {}) }, select: { copies: true },
+      });
+      if (j && b.status === "DONE") await this.useSheets(tx, id, j.copies);
+      return !!j;
     });
     if (count) return { ok: true };
     throw new ApiError(HttpStatus.CONFLICT, "NOT_YOURS", "This print is finished or was moved");
